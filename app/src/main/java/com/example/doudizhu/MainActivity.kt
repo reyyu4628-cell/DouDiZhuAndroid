@@ -94,3 +94,426 @@ object Rules {
             previous.type == 12 -> false
             else -> candidate.type == previous.type && candidate.cards.size == previous.cards.size && candidate.power > previous.power
         }
+    }
+
+    fun combinations(hand: List<Card>, tripleBare: Boolean, airplaneBare: Boolean): List<Move> {
+        val out = mutableListOf<Move>()
+        val n = hand.size
+        if (n > 20) return out
+        for (mask in 1 until (1 shl n)) {
+            val size = Integer.bitCount(mask)
+            if (size !in 1..20) continue
+            val cards = ArrayList<Card>(size)
+            for (i in 0 until n) if ((mask and (1 shl i)) != 0) cards.add(hand[i])
+            classify(cards, tripleBare, airplaneBare)?.let { out.add(it) }
+        }
+        return out.distinctBy { it.cards.map { c -> "${c.rank}${c.suit}" }.sorted().joinToString("|") }
+    }
+}
+
+class MainActivity : Activity() {
+    private enum class Phase { CALL, ROB, CONFIRM, PLAY, FINISHED }
+
+    private val hands = arrayOf(mutableListOf<Card>(), mutableListOf<Card>(), mutableListOf<Card>())
+    private val names = arrayOf("你", "AI甲", "AI乙")
+    private val bottom = mutableListOf<Card>()
+    private var phase = Phase.CALL
+    private var landlord = -1
+    private var turn = 0
+    private var firstCaller = 0
+    private var callAttempts = 0
+    private var caller = -1
+    private var robOrder = emptyList<Int>()
+    private var robIndex = 0
+    private var lastRobber = -1
+    private var robCount = 0
+    private val bidLabels = arrayOfNulls<String>(3)
+    private var multiplier = 1
+    private val baseScore = 10
+    private var lastMove: Move? = null
+    private var lastPlayer = -1
+    private var passes = 0
+    private val selected = mutableSetOf<Int>()
+    private var finished = false
+    private var goodHandPrepared = false
+    private var tripleBareEnabled = true
+    private var airplaneBareEnabled = true
+    private var aiScheduled = false
+    private var roundSerial = 0
+    private val money = intArrayOf(100000, 100000, 100000)
+    private val history = mutableListOf<Pair<Int, Move>>()
+
+    private lateinit var root: LinearLayout
+    private lateinit var status: TextView
+    private lateinit var tableHistory: LinearLayout
+    private lateinit var handRow: LinearLayout
+    private lateinit var actionRow: LinearLayout
+    private lateinit var moneyText: TextView
+    private lateinit var bottomRow: LinearLayout
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
+        @Suppress("DEPRECATION")
+        window.decorView.systemUiVisibility = (View.SYSTEM_UI_FLAG_FULLSCREEN
+            or View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
+            or View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY)
+        newRound()
+    }
+
+    private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
+    private fun bg(color: Int, stroke: Int = Color.TRANSPARENT): GradientDrawable = GradientDrawable().apply {
+        setColor(color); cornerRadius = dp(7).toFloat(); setStroke(dp(1), stroke)
+    }
+    private fun makeText(s: String, size: Float, color: Int = Color.WHITE, bold: Boolean = false): TextView = TextView(this).apply {
+        text = s; textSize = size; setTextColor(color); gravity = Gravity.CENTER
+        if (bold) typeface = Typeface.DEFAULT_BOLD
+    }
+    private fun button(s: String, action: () -> Unit) = Button(this).apply {
+        text = s; textSize = 12f; isAllCaps = false; minHeight = dp(38); setPadding(dp(8), 0, dp(8), 0)
+        setOnClickListener { action() }
+    }
+
+    private fun newRound() {
+        roundSerial++
+        hands.forEach { it.clear() }; bottom.clear(); selected.clear(); history.clear()
+        bidLabels.fill(null)
+        val deck = mutableListOf<Card>()
+        for (s in listOf("♠", "♥", "♣", "♦")) for (r in 3..15) deck.add(Card(r, s))
+        deck.add(Card(17, "")); deck.add(Card(18, "")); deck.shuffle()
+        repeat(51) { hands[it % 3].add(deck[it]) }
+        bottom.addAll(deck.takeLast(3))
+        hands.forEach { it.sortWith(cardComparator) }
+        landlord = -1; turn = Random.nextInt(3); firstCaller = turn; callAttempts = 0; caller = -1
+        robOrder = emptyList(); robIndex = 0; lastRobber = -1; robCount = 0
+        phase = Phase.CALL; multiplier = 1; lastMove = null; lastPlayer = -1; passes = 0
+        finished = false; goodHandPrepared = false; aiScheduled = false
+        render(); scheduleAi()
+    }
+
+    private val cardComparator = compareByDescending<Card> { it.rank }.thenBy { it.suit }
+
+    private fun newRoundWithBomb() {
+        if ((phase != Phase.CALL && phase != Phase.ROB) || turn != 0 || goodHandPrepared) return
+        // 只交换真实牌对象，不重新发牌、不改变当前叫牌顺序。
+        val rank = (3..15).firstOrNull { r ->
+            val own = hands[0].count { it.rank == r }
+            own < 4 && hands.drop(1).sumOf { h -> h.count { it.rank == r } } >= 4 - own
+        } ?: run { toast("当前牌局无法换出炸弹"); return }
+        while (hands[0].count { it.rank == rank } < 4) {
+            val from = (1..2).first { p -> hands[p].any { it.rank == rank } }
+            val wanted = hands[from].first { it.rank == rank }
+            val exchange = hands[0].first { it.rank != rank }
+            hands[from].remove(wanted); hands[from].add(exchange)
+            hands[0].remove(exchange); hands[0].add(wanted)
+        }
+        hands.forEach { it.sortWith(cardComparator) }
+        goodHandPrepared = true
+        selected.clear()
+        render()
+    }
+
+    private fun render() {
+        root = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL; setPadding(dp(8), dp(3), dp(8), dp(3))
+            background = GradientDrawable(GradientDrawable.Orientation.TL_BR,
+                intArrayOf(Color.rgb(8, 56, 78), Color.rgb(0, 104, 77), Color.rgb(5, 48, 53)))
+        }
+        setContentView(root)
+        val header = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+        header.addView(makeText("单机斗地主", 18f, Color.WHITE, true), LinearLayout.LayoutParams(0, dp(30), 1f))
+        moneyText = makeText("资金  你：${money[0]}   AI甲：${money[1]}   AI乙：${money[2]}", 10f, Color.rgb(235, 224, 166))
+        header.addView(moneyText); root.addView(header)
+
+        val phaseText = when (phase) {
+            Phase.CALL -> "叫地主阶段 · 轮到 ${names[turn]}"
+            Phase.ROB -> "抢地主阶段 · 轮到 ${names[turn]}"
+            Phase.CONFIRM -> "最后确认 · ${names[caller]} 是否继续当地主？"
+            Phase.PLAY -> "地主：${names[landlord]}    ${multiplier} 倍    轮到：${names[turn]}"
+            Phase.FINISHED -> "本局结束"
+        }
+        status = makeText(phaseText, 13f, Color.YELLOW, true)
+        root.addView(status, LinearLayout.LayoutParams(-1, dp(25)))
+
+        val board = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER; layoutParams = LinearLayout.LayoutParams(-1, 0, 1f) }
+        board.addView(playerPanel(1), LinearLayout.LayoutParams(dp(102), -1))
+        val center = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER; setPadding(dp(5), 0, dp(5), 0) }
+        center.addView(makeText("本局出牌记录", 11f, Color.rgb(211, 231, 221), true), LinearLayout.LayoutParams(-1, dp(20)))
+        val scroll = ScrollView(this).apply { isFillViewport = false; isVerticalScrollBarEnabled = false }
+        tableHistory = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; gravity = Gravity.TOP; setPadding(0, dp(2), 0, dp(2)) }
+        scroll.addView(tableHistory); center.addView(scroll, LinearLayout.LayoutParams(-1, 0, 1f))
+        center.addView(makeText("底牌", 10f, Color.rgb(237, 221, 160), true), LinearLayout.LayoutParams(-1, dp(17)))
+        bottomRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER }
+        if (landlord < 0) repeat(3) { bottomRow.addView(cardBack(dp(30), dp(42))) }
+        else bottom.forEach { bottomRow.addView(cardView(it, false, dp(30), dp(42))) }
+        center.addView(bottomRow, LinearLayout.LayoutParams(-1, dp(44)))
+        board.addView(center, LinearLayout.LayoutParams(0, -1, 1f))
+        board.addView(playerPanel(2), LinearLayout.LayoutParams(dp(102), -1)); root.addView(board)
+
+        val userBid = if (phase != Phase.PLAY && phase != Phase.FINISHED) bidLabels[0]?.let { " · $it" } ?: "" else ""
+        val handLabel = makeText("我的手牌  ${hands[0].size} 张（点击选牌）$userBid", 10f, Color.rgb(220, 235, 226))
+        handLabel.gravity = Gravity.LEFT or Gravity.CENTER_VERTICAL
+        root.addView(handLabel, LinearLayout.LayoutParams(-1, dp(17)))
+        val handScroll = HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false; clipChildren = false; clipToPadding = false }
+        handRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.BOTTOM; clipChildren = false; clipToPadding = false }
+        handScroll.addView(handRow); root.addView(handScroll, LinearLayout.LayoutParams(-1, dp(76)))
+        hands[0].forEachIndexed { idx, card ->
+            handRow.addView(cardView(card, idx in selected, dp(48), dp(68)) {
+                if (idx in selected) selected.remove(idx) else selected.add(idx)
+                render()
+            })
+        }
+
+        val rulesRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+        val tripleCheck = CheckBox(this).apply {
+            text = "三不带"; textSize = 10f; setTextColor(Color.WHITE); isChecked = tripleBareEnabled; buttonTintList = android.content.res.ColorStateList.valueOf(Color.WHITE)
+            setOnCheckedChangeListener { _, checked -> tripleBareEnabled = checked }
+        }
+        val planeCheck = CheckBox(this).apply {
+            text = "飞机不带翅膀"; textSize = 10f; setTextColor(Color.WHITE); isChecked = airplaneBareEnabled; buttonTintList = android.content.res.ColorStateList.valueOf(Color.WHITE)
+            setOnCheckedChangeListener { _, checked -> airplaneBareEnabled = checked }
+        }
+        rulesRow.addView(tripleCheck); rulesRow.addView(planeCheck); root.addView(rulesRow, LinearLayout.LayoutParams(-1, dp(25)))
+
+        actionRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER; setPadding(0, dp(1), 0, 0) }
+        when (phase) {
+            Phase.CALL -> {
+                actionRow.addView(button("叫地主") { if (turn == 0) resolveCall(0, true) })
+                actionRow.addView(button("不叫") { if (turn == 0) resolveCall(0, false) })
+                actionRow.addView(button("换手好牌") { if (turn == 0 && caller < 0 && !goodHandPrepared) newRoundWithBomb() })
+            }
+            Phase.ROB -> {
+                actionRow.addView(button("抢地主") { if (turn == 0) resolveRob(0, true) })
+                actionRow.addView(button("不抢") { if (turn == 0) resolveRob(0, false) })
+                if (!goodHandPrepared) actionRow.addView(button("换手好牌") { if (turn == 0) newRoundWithBomb() })
+            }
+            Phase.CONFIRM -> {
+                if (caller == 0) {
+                    actionRow.addView(button("继续当地主") { confirmCaller(true) })
+                    actionRow.addView(button("不当地主") { confirmCaller(false) })
+                } else actionRow.addView(makeText("等待 ${names[caller]} 最后确认…", 12f, Color.YELLOW))
+            }
+            Phase.PLAY -> {
+                actionRow.addView(button("出牌") { if (turn == 0) userPlay() })
+                actionRow.addView(button("不出") { if (turn == 0) pass(0) })
+                actionRow.addView(button("清空") { selected.clear(); render() })
+                actionRow.addView(button("记牌器") { showCounter() })
+            }
+            Phase.FINISHED -> actionRow.addView(button("重新开局") { newRound() })
+        }
+        if (phase != Phase.FINISHED) actionRow.addView(button("重开") { newRound() })
+        root.addView(actionRow)
+        renderHistory()
+    }
+
+    private fun playerPanel(p: Int): View {
+        val panel = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER
+            background = bg(if (turn == p) Color.rgb(34, 91, 76) else Color.argb(65, 0, 0, 0), if (turn == p) Color.rgb(255, 211, 79) else Color.argb(70, 255, 255, 255))
+            setPadding(dp(3), dp(2), dp(3), dp(2))
+        }
+        panel.addView(makeText(if (landlord == p) "♛ 地主" else if (landlord >= 0) "农民" else "玩家", 10f, Color.rgb(247, 216, 125), true))
+        panel.addView(makeText(if (p == 1) "🐼" else "🦊", 25f))
+        panel.addView(makeText(names[p], 12f, Color.WHITE, true))
+        panel.addView(makeText("剩余 ${hands[p].size} 张", 11f, Color.rgb(236, 244, 237)))
+        panel.addView(makeText("${money[p]} 分", 9f, Color.rgb(242, 220, 153)))
+        val bid = bidLabels[p]
+        if (bid != null && phase != Phase.PLAY && phase != Phase.FINISHED) {
+            panel.addView(makeText(bid, 11f, Color.YELLOW, true))
+        }
+        return panel
+    }
+
+    private fun cardBack(w: Int, h: Int): View = View(this).apply {
+        background = GradientDrawable().apply {
+            setColor(Color.rgb(38, 82, 126)); cornerRadius = dp(4).toFloat(); setStroke(dp(1), Color.rgb(204, 220, 226))
+        }
+        layoutParams = LinearLayout.LayoutParams(w, h).apply { leftMargin = dp(2); rightMargin = dp(2) }
+    }
+
+    private fun cardView(card: Card, isSelected: Boolean, w: Int, h: Int, onClick: (() -> Unit)? = null): View {
+        val color = if (card.red) Color.rgb(196, 31, 43) else Color.rgb(28, 35, 42)
+        val view = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL; gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
+            background = bg(Color.rgb(250, 249, 243), if (isSelected) Color.rgb(255, 188, 37) else Color.rgb(190, 199, 202))
+            setPadding(dp(2), dp(2), dp(2), dp(1))
+            translationY = if (isSelected) -dp(10).toFloat() else 0f
+            if (onClick != null) setOnClickListener { onClick() }
+        }
+        view.addView(makeText(card.label(), if (card.rank >= 17) 9f else 15f, color, true), LinearLayout.LayoutParams(-1, dp(22)))
+        view.addView(makeText(if (card.rank >= 17) "★" else card.suit, if (card.rank >= 17) 12f else 18f, color, true), LinearLayout.LayoutParams(-1, 0, 1f))
+        view.layoutParams = LinearLayout.LayoutParams(w, h).apply { rightMargin = -dp(16); leftMargin = dp(1); bottomMargin = dp(2) }
+        return view
+    }
+
+    private fun renderHistory() {
+        tableHistory.removeAllViews()
+        if (history.isEmpty()) {
+            tableHistory.addView(makeText(if (phase == Phase.PLAY) "等待出牌…" else "等待叫牌完成…", 13f, Color.rgb(224, 235, 230)))
+            return
+        }
+        history.forEach { (player, move) ->
+            val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; setPadding(dp(2), dp(1), dp(2), dp(1)) }
+            row.addView(makeText("${names[player]} · ${move.title}", 10f, if (player == 0) Color.rgb(255, 224, 133) else Color.WHITE, true), LinearLayout.LayoutParams(dp(88), -2))
+            val cards = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+            move.cards.sortedWith(cardComparator).forEach { c -> cards.addView(cardView(c, false, dp(23), dp(34))) }
+            row.addView(cards); tableHistory.addView(row)
+        }
+        tableHistory.post { (tableHistory.parent as? ScrollView)?.fullScroll(View.FOCUS_DOWN) }
+    }
+
+    private fun resolveCall(player: Int, yes: Boolean) {
+        if (phase != Phase.CALL || player != turn) return
+        bidLabels[player] = if (yes) "叫地主" else "不叫"
+        if (yes) {
+            caller = player
+            robOrder = listOf((player + 1) % 3, (player + 2) % 3)
+            robIndex = 0; lastRobber = -1; robCount = 0
+            phase = Phase.ROB; turn = robOrder[0]
+        } else {
+            callAttempts++
+            if (callAttempts >= 3) {
+                render()
+                val currentRound = roundSerial
+                root.postDelayed({ if (currentRound == roundSerial) newRound() }, 900)
+                return
+            }
+            turn = (player + 1) % 3
+        }
+        render(); scheduleAi()
+    }
+
+    private fun resolveRob(player: Int, yes: Boolean) {
+        if (phase != Phase.ROB || player != turn) return
+        bidLabels[player] = if (yes) "抢地主" else "不抢"
+        if (yes) { lastRobber = player; robCount++; multiplier *= 2 }
+        robIndex++
+        if (robIndex < robOrder.size) {
+            turn = robOrder[robIndex]
+        } else if (robCount == 0) {
+            finishBidding(caller)
+            return
+        } else {
+            phase = Phase.CONFIRM; turn = caller
+        }
+        render(); scheduleAi()
+    }
+
+    private fun confirmCaller(keep: Boolean) {
+        if (phase != Phase.CONFIRM || turn != caller) return
+        bidLabels[caller] = if (keep) "确定地主" else "放弃地主"
+        finishBidding(if (keep) caller else lastRobber)
+    }
+
+    private fun finishBidding(winner: Int) {
+        landlord = winner
+        hands[landlord].addAll(bottom)
+        hands[landlord].sortWith(cardComparator)
+        phase = Phase.PLAY
+        turn = landlord
+        selected.clear(); bidLabels.fill(null)
+        render(); scheduleAi()
+    }
+
+    private fun aiCallOrRob() {
+        val player = turn
+        val hasKing = hands[player].any { it.rank == 17 || it.rank == 18 }
+        when (phase) {
+            Phase.CALL -> resolveCall(player, hasKing)
+            Phase.ROB -> resolveRob(player, hasKing)
+            Phase.CONFIRM -> confirmCaller(hasKing)
+            Phase.PLAY -> aiPlay()
+            else -> Unit
+        }
+    }
+
+    private fun scheduleAi() {
+        if (turn == 0 || phase == Phase.FINISHED || aiScheduled) return
+        aiScheduled = true
+        val currentRound = roundSerial
+        val delay = Random.nextLong(1100, 1901)
+        root.postDelayed({
+            if (currentRound != roundSerial) return@postDelayed
+            aiScheduled = false
+            if (turn != 0 && phase != Phase.FINISHED) aiCallOrRob()
+        }, delay)
+    }
+
+    private fun userPlay() {
+        val cards = selected.mapNotNull { hands[0].getOrNull(it) }
+        val move = Rules.classify(cards, tripleBareEnabled, airplaneBareEnabled) ?: run { toast("牌型不合法"); return }
+        if (!Rules.beats(move, lastMove)) { toast("你的牌不能大过上家"); return }
+        applyMove(0, move)
+    }
+
+    private fun aiPlay() {
+        val player = turn
+        val handSnapshot = hands[player].toList()
+        val previousSnapshot = lastMove
+        val lastPlayerSnapshot = lastPlayer
+        aiScheduled = true
+        Thread {
+            val options = Rules.combinations(handSnapshot, tripleBareEnabled, airplaneBareEnabled)
+                .filter { Rules.beats(it, previousSnapshot) }
+            val chosen = if (previousSnapshot == null || lastPlayerSnapshot == player) {
+                options.minByOrNull { it.cards.size * 100 + it.power }
+            } else {
+                options.filter { it.type != 12 && it.type != 13 }.minByOrNull { it.power }
+                    ?: options.minByOrNull { it.power }
+            }
+            runOnUiThread {
+                aiScheduled = false
+                if (phase != Phase.PLAY || turn != player) return@runOnUiThread
+                if (chosen == null) pass(player) else applyMove(player, chosen)
+            }
+        }.start()
+    }
+
+    private fun applyMove(player: Int, move: Move) {
+        hands[player].removeAll(move.cards.toSet())
+        history.add(player to move)
+        lastMove = move; lastPlayer = player; passes = 0
+        if (move.type == 12 || move.type == 13) multiplier *= 2
+        selected.clear()
+        if (hands[player].isEmpty()) { finish(player); return }
+        turn = (player + 2) % 3 // 出牌方向：逆时针
+        render(); scheduleAi()
+    }
+
+    private fun pass(player: Int) {
+        if (phase != Phase.PLAY || player != turn) return
+        passes++
+        if (passes >= 2) {
+            turn = lastPlayer; lastMove = null; passes = 0
+        } else turn = (player + 2) % 3
+        render(); scheduleAi()
+    }
+
+    private fun finish(winner: Int) {
+        phase = Phase.FINISHED; finished = true
+        val landlordWon = winner == landlord
+        val amount = baseScore * multiplier
+        if (landlordWon) {
+            for (p in 0..2) if (p != landlord) { money[landlord] += amount; money[p] -= amount }
+        } else {
+            for (p in 0..2) if (p != landlord) { money[p] += amount; money[landlord] -= amount }
+        }
+        for (p in 1..2) if (money[p] <= 0) money[p] += 10000
+        render()
+        AlertDialog.Builder(this).setTitle(if (landlordWon) "地主获胜" else "农民获胜")
+            .setMessage("本局倍数：${multiplier}x\n结算金额：$amount\n你的资金：${money[0]}")
+            .setPositiveButton("再来一局") { _, _ -> newRound() }.show()
+    }
+
+    private fun showCounter() {
+        val ranks = (3..15).toList() + listOf(17, 18)
+        val remaining = hands.flatMap { it } + if (landlord < 0) bottom else emptyList()
+        val message = ranks.reversed().joinToString("\n") { rank ->
+            val label = when (rank) { 15 -> "2"; 18 -> "大王"; 17 -> "小王"; 14 -> "A"; 13 -> "K"; 12 -> "Q"; 11 -> "J"; else -> rank.toString() }
+            "$label：${remaining.count { it.rank == rank }} / ${if (rank >= 17) 1 else 4}"
+        }
+        AlertDialog.Builder(this).setTitle("记牌器（剩余 / 总数）").setMessage(message).setPositiveButton("关闭", null).show()
+    }
+
+    private fun toast(message: String) = Toast.makeText(this, message, Toast.LENGTH_SHORT).show()
+}
