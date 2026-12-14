@@ -1,6 +1,7 @@
 package com.example.doudizhu
 
 import android.app.Activity
+import android.app.AlertDialog
 import android.os.Bundle
 import android.graphics.Color
 import android.graphics.Typeface
@@ -101,19 +102,19 @@ class MainActivity:Activity() {
         setContentView(root)
         val title=TextView(this).apply{text="单机斗地主"; textSize=24f; setTextColor(Color.WHITE); typeface=Typeface.DEFAULT_BOLD; gravity=Gravity.CENTER}
         root.addView(title)
-        moneyText=TextView(this).apply{textColor=Color.WHITE;textSize=13f;gravity=Gravity.CENTER}
+        moneyText=TextView(this).apply{setTextColor(Color.WHITE);textSize=13f;gravity=Gravity.CENTER}
         root.addView(moneyText)
-        status=TextView(this).apply{textColor=Color.YELLOW;textSize=16f;gravity=Gravity.CENTER;setPadding(0,dp(8),0,dp(8))}
+        status=TextView(this).apply{setTextColor(Color.YELLOW);textSize=16f;gravity=Gravity.CENTER;setPadding(0,dp(8),0,dp(8))}
         root.addView(status)
-        table=TextView(this).apply{textColor=Color.WHITE;textSize=15f;gravity=Gravity.CENTER;setPadding(0,dp(8),0,dp(8))}
+        table=TextView(this).apply{setTextColor(Color.WHITE);textSize=15f;gravity=Gravity.CENTER;setPadding(0,dp(8),0,dp(8))}
         root.addView(table)
         val ai=TextView(this).apply {
             text="AI甲：${hands[1].size}张        AI乙：${hands[2].size}张"
-            textColor=Color.WHITE; gravity=Gravity.CENTER; textSize=16f
+            setTextColor(Color.WHITE); gravity=Gravity.CENTER; textSize=16f
         }; root.addView(ai)
         val log=TextView(this).apply {
-            text=if(landlord<0) "底牌：？？？" else "底牌：${bottom.joinToString(" "){it.display()}}"
-            textColor=Color.LTGRAY; gravity=Gravity.CENTER; textSize=13f
+            text=if(landlord<0) "底牌：？？？" else "底牌：${bottom.joinToString(separator = " ") { card -> card.display() }}"
+            setTextColor(Color.LTGRAY); gravity=Gravity.CENTER; textSize=13f
         }; root.addView(log)
         val scroll=ScrollView(this)
         cardsBox=LinearLayout(this).apply{orientation=LinearLayout.VERTICAL}
