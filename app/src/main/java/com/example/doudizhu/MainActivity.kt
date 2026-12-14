@@ -92,5 +92,5 @@ object Rules {
             previous.type == 13 -> false
             candidate.type == 12 -> previous.type != 12 || candidate.power > previous.power
             previous.type == 12 -> false
-            else -> candidate.type == previous.type &&
-                candidate.cards.size == previous.cards.size &&
+            else -> candidate.type == previous.type && candidate.cards.size == previous.cards.size && candidate.power > previous.power
+        }
