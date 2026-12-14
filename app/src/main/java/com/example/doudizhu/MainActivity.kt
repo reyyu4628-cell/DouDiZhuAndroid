@@ -131,7 +131,7 @@ class MainActivity:Activity() {
         playArea.addView(playerPanel(1),LinearLayout.LayoutParams(dp(112),-1))
         val center=LinearLayout(this).apply{orientation=LinearLayout.VERTICAL;gravity=Gravity.CENTER;setPadding(dp(8),0,dp(8),0)}
         center.addView(makeText("桌面出牌记录",12f,Color.rgb(206,224,218),true),LinearLayout.LayoutParams(-1,dp(22)))
-        val scroll=ScrollView(this).apply{fillViewport=false}
+        val scroll=ScrollView(this).apply{setFillViewport(false)}
         tableHistory=LinearLayout(this).apply{orientation=LinearLayout.VERTICAL;gravity=Gravity.TOP}
         scroll.addView(tableHistory);center.addView(scroll,LinearLayout.LayoutParams(-1,0,1f))
         playArea.addView(center,LinearLayout.LayoutParams(0,-1,1f))
