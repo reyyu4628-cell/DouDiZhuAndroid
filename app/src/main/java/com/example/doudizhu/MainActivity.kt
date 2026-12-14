@@ -226,11 +226,11 @@ class MainActivity : Activity() {
         header.addView(moneyText); root.addView(header)
 
         val phaseText = when (phase) {
-            Phase.CALL -> "叫地主阶段 · 轮到 ${names[turn]}"
-            Phase.ROB -> "抢地主阶段 · 轮到 ${names[turn]}"
-            Phase.CONFIRM -> "最后确认 · ${names[caller]} 是否继续当地主？"
-            Phase.PLAY -> "地主：${names[landlord]}    ${multiplier} 倍    轮到：${names[turn]}"
-            Phase.FINISHED -> "本局结束"
+            Phase.CALL -> "叫地主阶段 · 当前倍数：${multiplier}倍 · 轮到 ${names[turn]}"
+            Phase.ROB -> "抢地主阶段 · 当前倍数：${multiplier}倍 · 轮到 ${names[turn]}"
+            Phase.CONFIRM -> "最后确认 · 当前倍数：${multiplier}倍 · ${names[caller]} 是否继续当地主？"
+            Phase.PLAY -> "地主：${names[landlord]}    本局倍数：${multiplier}倍    轮到：${names[turn]}"
+            Phase.FINISHED -> "本局结束 · 最终倍数：${multiplier}倍"
         }
         status = makeText(phaseText, 13f, Color.YELLOW, true)
         root.addView(status, LinearLayout.LayoutParams(-1, dp(25)))
@@ -244,9 +244,21 @@ class MainActivity : Activity() {
         scroll.addView(tableHistory); center.addView(scroll, LinearLayout.LayoutParams(-1, 0, 1f))
         center.addView(makeText("底牌", 10f, Color.rgb(237, 221, 160), true), LinearLayout.LayoutParams(-1, dp(17)))
         bottomRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER }
-        if (landlord < 0) repeat(3) { bottomRow.addView(cardBack(dp(30), dp(42))) }
-        else bottom.forEach { bottomRow.addView(cardView(it, false, dp(30), dp(42))) }
-        center.addView(bottomRow, LinearLayout.LayoutParams(-1, dp(44)))
+        if (landlord < 0) {
+            repeat(3) { bottomRow.addView(cardBack(dp(40), dp(56))) }
+        } else {
+            bottom.forEach { card ->
+                val played = history.any { (_, move) -> card in move.cards }
+                val item = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER }
+                val face = cardView(card, false, dp(40), dp(54), overlap = false)
+                if (played) face.alpha = 0.38f
+                item.addView(face)
+                item.addView(makeText(if (played) "已打出" else "未打出", 8f,
+                    if (played) Color.rgb(255, 190, 90) else Color.rgb(220, 235, 226), true))
+                bottomRow.addView(item, LinearLayout.LayoutParams(dp(48), dp(68)))
+            }
+        }
+        center.addView(bottomRow, LinearLayout.LayoutParams(-1, dp(70)))
         board.addView(center, LinearLayout.LayoutParams(0, -1, 1f))
         board.addView(playerPanel(2), LinearLayout.LayoutParams(dp(102), -1)); root.addView(board)
 
@@ -331,7 +343,8 @@ class MainActivity : Activity() {
         layoutParams = LinearLayout.LayoutParams(w, h).apply { leftMargin = dp(2); rightMargin = dp(2) }
     }
 
-    private fun cardView(card: Card, isSelected: Boolean, w: Int, h: Int, onClick: (() -> Unit)? = null): View {
+    private fun cardView(card: Card, isSelected: Boolean, w: Int, h: Int,
+                         overlap: Boolean = true, onClick: (() -> Unit)? = null): View {
         val color = if (card.red) Color.rgb(196, 31, 43) else Color.rgb(28, 35, 42)
         val view = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL; gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
@@ -342,7 +355,10 @@ class MainActivity : Activity() {
         }
         view.addView(makeText(card.label(), if (card.rank >= 17) 9f else 15f, color, true), LinearLayout.LayoutParams(-1, dp(22)))
         view.addView(makeText(if (card.rank >= 17) "★" else card.suit, if (card.rank >= 17) 12f else 18f, color, true), LinearLayout.LayoutParams(-1, 0, 1f))
-        view.layoutParams = LinearLayout.LayoutParams(w, h).apply { rightMargin = -dp(16); leftMargin = dp(1); bottomMargin = dp(2) }
+        view.layoutParams = LinearLayout.LayoutParams(w, h).apply {
+            rightMargin = if (overlap) -dp(16) else dp(2)
+            leftMargin = dp(1); bottomMargin = dp(2)
+        }
         return view
     }
 
@@ -352,12 +368,34 @@ class MainActivity : Activity() {
             tableHistory.addView(makeText(if (phase == Phase.PLAY) "等待出牌…" else "等待叫牌完成…", 13f, Color.rgb(224, 235, 230)))
             return
         }
-        history.forEach { (player, move) ->
-            val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; setPadding(dp(2), dp(1), dp(2), dp(1)) }
-            row.addView(makeText("${names[player]} · ${move.title}", 10f, if (player == 0) Color.rgb(255, 224, 133) else Color.WHITE, true), LinearLayout.LayoutParams(dp(88), -2))
-            val cards = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
-            move.cards.sortedWith(cardComparator).forEach { c -> cards.addView(cardView(c, false, dp(23), dp(34))) }
-            row.addView(cards); tableHistory.addView(row)
+        history.forEachIndexed { index, (player, move) ->
+            val row = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(dp(3), dp(2), dp(3), dp(2))
+                minimumHeight = dp(58)
+                background = if (index % 2 == 0) bg(Color.argb(35, 255, 255, 255)) else bg(Color.argb(12, 0, 0, 0))
+            }
+            row.addView(makeText("${names[player]}\n${move.title}", 10f,
+                if (player == 0) Color.rgb(255, 224, 133) else Color.WHITE, true),
+                LinearLayout.LayoutParams(dp(76), -2))
+            val cards = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                clipChildren = false
+                clipToPadding = false
+            }
+            move.cards.sortedWith(cardComparator).forEach { c ->
+                cards.addView(cardView(c, false, dp(36), dp(50), overlap = false))
+            }
+            val cardScroll = HorizontalScrollView(this).apply {
+                isHorizontalScrollBarEnabled = true
+                clipChildren = false
+                clipToPadding = false
+                addView(cards)
+            }
+            row.addView(cardScroll, LinearLayout.LayoutParams(0, dp(55), 1f))
+            tableHistory.addView(row, LinearLayout.LayoutParams(-1, dp(60)))
         }
         tableHistory.post { (tableHistory.parent as? ScrollView)?.fullScroll(View.FOCUS_DOWN) }
     }
@@ -476,7 +514,7 @@ class MainActivity : Activity() {
         if (move.type == 12 || move.type == 13) multiplier *= 2
         selected.clear()
         if (hands[player].isEmpty()) { finish(player); return }
-        turn = (player + 2) % 3 // 出牌方向：逆时针
+        turn = (player + 1) % 3 // 出牌方向：顺时针
         render(); scheduleAi()
     }
 
@@ -485,24 +523,84 @@ class MainActivity : Activity() {
         passes++
         if (passes >= 2) {
             turn = lastPlayer; lastMove = null; passes = 0
-        } else turn = (player + 2) % 3
+        } else turn = (player + 1) % 3
         render(); scheduleAi()
     }
 
     private fun finish(winner: Int) {
-        phase = Phase.FINISHED; finished = true
+        phase = Phase.FINISHED
+        finished = true
+        val before = money.copyOf()
         val landlordWon = winner == landlord
         val amount = baseScore * multiplier
+        val roundDelta = IntArray(3)
         if (landlordWon) {
-            for (p in 0..2) if (p != landlord) { money[landlord] += amount; money[p] -= amount }
+            roundDelta[landlord] = amount * 2
+            for (p in 0..2) if (p != landlord) roundDelta[p] = -amount
         } else {
-            for (p in 0..2) if (p != landlord) { money[p] += amount; money[landlord] -= amount }
+            roundDelta[landlord] = -amount * 2
+            for (p in 0..2) if (p != landlord) roundDelta[p] = amount
         }
-        for (p in 1..2) if (money[p] <= 0) money[p] += 10000
+        for (p in 0..2) money[p] += roundDelta[p]
+        val refill = IntArray(3)
+        for (p in 1..2) {
+            if (money[p] <= 0) {
+                money[p] += 10000
+                refill[p] = 10000
+            }
+        }
         render()
-        AlertDialog.Builder(this).setTitle(if (landlordWon) "地主获胜" else "农民获胜")
-            .setMessage("本局倍数：${multiplier}x\n结算金额：$amount\n你的资金：${money[0]}")
-            .setPositiveButton("再来一局") { _, _ -> newRound() }.show()
+        showSettlement(winner, amount, before, roundDelta, refill)
+    }
+
+    private fun showSettlement(winner: Int, amount: Int, before: IntArray,
+                               roundDelta: IntArray, refill: IntArray) {
+        val panel = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(18), dp(12), dp(18), dp(8))
+            background = bg(Color.rgb(8, 56, 50), Color.rgb(190, 160, 80))
+        }
+        panel.addView(makeText(if (winner == landlord) "地主获胜" else "农民获胜", 23f,
+            Color.rgb(255, 215, 90), true), LinearLayout.LayoutParams(-1, dp(42)))
+        panel.addView(makeText("地主：${names[landlord]}    本局倍数：${multiplier}倍    底分：${baseScore}",
+            14f, Color.WHITE, true), LinearLayout.LayoutParams(-1, dp(34)))
+        panel.addView(makeText("本局结算金额：${amount}分（地主一方合计承担/获得 ${amount * 2} 分）",
+            12f, Color.rgb(225, 235, 228)), LinearLayout.LayoutParams(-1, dp(30)))
+        panel.addView(makeText("玩家        本局输赢        结算前资金        结算后资金", 11f,
+            Color.rgb(255, 220, 135), true), LinearLayout.LayoutParams(-1, dp(30)))
+        for (p in 0..2) {
+            val delta = roundDelta[p]
+            val deltaText = if (delta >= 0) "+$delta" else delta.toString()
+            val finalText = money[p].toString()
+            val role = if (p == landlord) "地主" else "农民"
+            val line = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(dp(4), dp(3), dp(4), dp(3))
+                background = bg(if (p == winner) Color.argb(55, 255, 210, 80) else Color.argb(25, 255, 255, 255))
+            }
+            line.addView(makeText("${names[p]}($role)", 11f, Color.WHITE, true), LinearLayout.LayoutParams(0, dp(34), 1.15f))
+            line.addView(makeText("$deltaText 分", 11f,
+                if (delta >= 0) Color.rgb(125, 235, 160) else Color.rgb(255, 130, 130), true),
+                LinearLayout.LayoutParams(0, dp(34), 1f))
+            line.addView(makeText(before[p].toString(), 10f, Color.WHITE), LinearLayout.LayoutParams(0, dp(34), 1f))
+            line.addView(makeText(finalText, 10f, Color.WHITE, true), LinearLayout.LayoutParams(0, dp(34), 1f))
+            panel.addView(line, LinearLayout.LayoutParams(-1, dp(40)))
+            if (refill[p] > 0) {
+                panel.addView(makeText("${names[p]} 资金不足，系统补充 ${refill[p]} 分", 10f,
+                    Color.rgb(255, 210, 120)), LinearLayout.LayoutParams(-1, dp(22)))
+            }
+        }
+        panel.addView(makeText("本局胜方：${if (winner == landlord) "地主方" else "农民方"}（${names[winner]}率先出完手牌）",
+            11f, Color.rgb(225, 235, 228)), LinearLayout.LayoutParams(-1, dp(30)))
+        val scroll = ScrollView(this).apply { isFillViewport = true; addView(panel) }
+        AlertDialog.Builder(this)
+            .setTitle("牌局结算")
+            .setView(scroll)
+            .setCancelable(false)
+            .setPositiveButton("再来一局") { _, _ -> newRound() }
+            .setNegativeButton("返回牌桌", null)
+            .show()
     }
 
     private fun showCounter() {
