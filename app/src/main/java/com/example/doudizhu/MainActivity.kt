@@ -94,3 +94,4 @@ object Rules {
             previous.type == 12 -> false
             else -> candidate.type == previous.type && candidate.cards.size == previous.cards.size && candidate.power > previous.power
         }}
+}
