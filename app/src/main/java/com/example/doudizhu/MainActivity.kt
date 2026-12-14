@@ -86,10 +86,11 @@ object Rules {
     private fun consecutive(ranks: List<Int>) = ranks.size >= 2 && ranks.zipWithNext().all { it.second == it.first + 1 }
 
     fun beats(candidate: Move, previous: Move?): Boolean {
-        if (previous == null) return true
-        if (candidate.type == 13) return previous.type != 13
-        if (previous.type == 13) return false
-        if (candidate.type == 12) return previous.type != 12 || candidate.power > previous.power
-        if (previous.type == 12) return false
-        return candidate.type == previous.type && candidate.cards.size == previous.cards.size && candidate.power > previous.power
-    }
+        return when {
+            previous == null -> true
+            candidate.type == 13 -> previous.type != 13
+            previous.type == 13 -> false
+            candidate.type == 12 -> previous.type != 12 || candidate.power > previous.power
+            previous.type == 12 -> false
+            else -> candidate.type == previous.type &&
+                candidate.cards.size == previous.cards.size &&
