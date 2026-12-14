@@ -112,8 +112,9 @@ class MainActivity:Activity() {
             text="AI甲：${hands[1].size}张        AI乙：${hands[2].size}张"
             setTextColor(Color.WHITE); gravity=Gravity.CENTER; textSize=16f
         }; root.addView(ai)
+        val bottomText: String = bottom.map { card: Card -> card.display() }.joinToString(" ")
         val log=TextView(this).apply {
-            text=if(landlord<0) "底牌：？？？" else "底牌：${bottom.joinToString(separator = " ") { card -> card.display() }}"
+            text = if (landlord < 0) "底牌：？？？" else "底牌：" + bottomText
             setTextColor(Color.LTGRAY); gravity=Gravity.CENTER; textSize=13f
         }; root.addView(log)
         val scroll=ScrollView(this)
