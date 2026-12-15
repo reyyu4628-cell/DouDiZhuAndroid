@@ -41,8 +41,16 @@ object Rules {
         if (n == 4 && counts.size == 1) return Move(cards, 12, ranks[0])
         // 五十K：5、10、K 各一张；同花色大于杂花色，但低于任何四张炸弹。
         if (n == 3 && counts.size == 3 && counts.keys == setOf(5, 10, 13)) {
-            val suited = cards.map { it.suit }.distinct().size == 1
-            return Move(cards, 15, if (suited) 2 else 1)
+            val suits = cards.map { it.suit }.distinct()
+            // 杂花五十K最低；同花依次为黑桃、红桃、梅花、方块。
+            val power = if (suits.size != 1) 1 else when (suits.first()) {
+                "♠" -> 5
+                "♥" -> 4
+                "♣" -> 3
+                "♦" -> 2
+                else -> 1
+            }
+            return Move(cards, 15, power)
         }
 
         val tripleRank = counts.entries.firstOrNull { it.value == 3 }?.key
@@ -216,6 +224,14 @@ class MainActivity : Activity() {
     private var lastPlayer = -1
     private var passes = 0
     private val selected = mutableSetOf<Int>()
+    private data class HandPile(val id: Int, val cards: MutableList<Card>)
+    private val handPiles = mutableListOf<HandPile>()
+    private var nextPileId = 1
+    private val pileColors = intArrayOf(
+        Color.rgb(70, 145, 235), Color.rgb(190, 105, 220),
+        Color.rgb(45, 175, 145), Color.rgb(225, 145, 55),
+        Color.rgb(220, 90, 110), Color.rgb(125, 155, 65)
+    )
     private var finished = false
     private var goodHandPrepared = false
     private var aiScheduled = false
@@ -262,6 +278,7 @@ class MainActivity : Activity() {
     private fun newRound() {
         roundSerial++
         hands.forEach { it.clear() }; bottom.clear(); selected.clear(); history.clear()
+        handPiles.clear(); nextPileId = 1
         bidLabels.fill(null)
         val deck = mutableListOf<Card>()
         for (s in listOf("♠", "♥", "♣", "♦")) for (r in 3..15) deck.add(Card(r, s))
@@ -300,19 +317,10 @@ class MainActivity : Activity() {
             for (i in 1 until triples.size) { run = if (triples[i] == triples[i-1] + 1) run + 1 else 1; if (run >= 2) return true }
             return false
         }
-        fun score(hand: List<Card>): Int {
-            val bomb = hasRealBomb(hand)
-            val special = hasSpecial(hand)
-            val kings = hand.count { it.rank == 17 || it.rank == 18 }
-            return (if (bomb) 10000 else 0) + (if (special) 3000 else 0) + kings * 1000 +
-                hand.groupingBy { it.rank }.eachCount().values.count { it == 3 } * 40
-        }
-
         val original = hands.map { it.toMutableList() }
-        var best = original.map { it.toList() }
-        var bestScore = Int.MIN_VALUE
-        var bestValid = false
-        // 多次独立随机交换，保留满足条件且王最多的方案；牌只在玩家之间交换，不复制或丢失。
+        // 将有效方案按王的数量分桶：王越多，抽中概率越高，但不把王设为硬性条件。
+        // 权重 0王:1、1王:5、2王:2；因此有王的方案明显更容易被选中，仍可能一张王都没有。
+        val candidatesByKings = Array(3) { mutableListOf<List<List<Card>>>() }
         repeat(7000) {
             val trial = original.map { it.toMutableList() }
             repeat(Random.nextInt(2, 7)) {
@@ -322,13 +330,25 @@ class MainActivity : Activity() {
                     val temp = trial[0][a]; trial[0][a] = trial[opponent][b]; trial[opponent][b] = temp
                 }
             }
-            val valid = hasRealBomb(trial[0]) && hasSpecial(trial[0])
-            val value = score(trial[0])
-            if ((valid && !bestValid) || (valid == bestValid && value > bestScore)) {
-                best = trial.map { it.toList() }; bestScore = value; bestValid = valid
+            if (hasRealBomb(trial[0]) && hasSpecial(trial[0])) {
+                val kings = trial[0].count { it.rank == 17 || it.rank == 18 }.coerceIn(0, 2)
+                candidatesByKings[kings].add(trial.map { it.toList() })
             }
         }
-        if (!bestValid) { toast("本次未能同时换出炸弹和特殊牌型，请重试"); return }
+
+        val availableBuckets = candidatesByKings.indices.filter { candidatesByKings[it].isNotEmpty() }
+        if (availableBuckets.isEmpty()) { toast("本次未能同时换出炸弹和特殊牌型，请重试"); return }
+        val weights = intArrayOf(1, 5, 2)
+        val totalWeight = availableBuckets.sumOf { weights[it] }
+        var ticket = Random.nextInt(totalWeight)
+        var chosenKings = availableBuckets.first()
+        for (bucket in availableBuckets) {
+            ticket -= weights[bucket]
+            if (ticket < 0) { chosenKings = bucket; break }
+        }
+        // 在选中的王数量档位内随机抽取，不总是挑选同一类最优手牌。
+        val best = candidatesByKings[chosenKings].random()
+
         hands.forEachIndexed { i, hand -> hand.clear(); hand.addAll(best[i]) }
         hands.forEach { it.sortWith(cardComparator) }
 
@@ -342,6 +362,65 @@ class MainActivity : Activity() {
         goodHandPrepared = true
         selected.clear()
         render(); scheduleAi()
+    }
+
+    // 已理牌的牌堆显示在手牌最前端；未分组的牌仍保持原始手牌顺序。
+    private fun displayedUserHand(): List<Card> {
+        val grouped = handPiles.flatMap { it.cards }.toSet()
+        return handPiles.flatMap { it.cards } + hands[0].filterNot { it in grouped }
+    }
+
+    private fun pileFor(card: Card): HandPile? = handPiles.firstOrNull { card in it.cards }
+
+    private fun organizeSelected() {
+        if (phase != Phase.PLAY || turn != 0) return
+        val display = displayedUserHand()
+        val cards = selected.mapNotNull { display.getOrNull(it) }.distinct()
+        if (cards.isEmpty()) {
+            toast("请先提起要理牌的手牌")
+            return
+        }
+
+        // 若当前选中的正好是一整摞已理牌，则解除分组，恢复到原手牌位置。
+        val existing = handPiles.firstOrNull { pile ->
+            pile.cards.size == cards.size && pile.cards.toSet() == cards.toSet()
+        }
+        if (existing != null) {
+            handPiles.remove(existing)
+            selected.clear()
+            render()
+            toast("已解除理牌")
+            return
+        }
+
+        // 将选中的牌组成新牌堆；若选择了旧牌堆中的部分牌，则先拆开旧堆，
+        // 再把当前选中的牌作为新堆，其余牌回到未分组区域。
+        handPiles.removeAll { pile -> pile.cards.any { it in cards } }
+        handPiles.add(0, HandPile(nextPileId++, cards.toMutableList()))
+        selected.clear()
+        render()
+        toast("已理成一摞")
+    }
+
+    private fun toggleHandCardSelection(card: Card, display: List<Card>) {
+        val pile = pileFor(card)
+        if (pile == null) {
+            val index = display.indexOf(card)
+            if (index >= 0) {
+                if (index in selected) selected.remove(index) else selected.add(index)
+            }
+            return
+        }
+        val pileIndices = pile.cards.map { display.indexOf(it) }.filter { it >= 0 }
+        val allLifted = pileIndices.isNotEmpty() && pileIndices.all { it in selected }
+        if (allLifted) {
+            // 整摞已提起时，再点其中一张只放下这一张，方便拆出部分牌。
+            val tappedIndex = display.indexOf(card)
+            selected.remove(tappedIndex)
+        } else {
+            // 点到牌堆中的任意一张，整摞一起提起。
+            selected.addAll(pileIndices)
+        }
     }
 
     private fun render() {
@@ -410,8 +489,11 @@ class MainActivity : Activity() {
         handRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER or Gravity.BOTTOM; clipChildren = false; clipToPadding = false }
         handScroll.addView(handRow, LinearLayout.LayoutParams(-1, dp(72)))
         root.addView(handScroll, LinearLayout.LayoutParams(-1, dp(76)))
-        hands[0].forEachIndexed { idx, card ->
-            val view = cardView(card, idx in selected, dp(48), dp(68), onClick = null)
+        val displayHand = displayedUserHand()
+        displayHand.forEachIndexed { idx, card ->
+            val pile = pileFor(card)
+            val pileColor = pile?.let { pileColors[(it.id - 1) % pileColors.size] }
+            val view = cardView(card, idx in selected, dp(48), dp(68), onClick = null, pileColor = pileColor)
             view.setOnTouchListener { v, event ->
                 when (event.actionMasked) {
                     android.view.MotionEvent.ACTION_DOWN -> {
@@ -419,9 +501,17 @@ class MainActivity : Activity() {
                         handDragging = true
                         dragVisited.clear()
                         dragVisited.add(idx)
-                        if (idx in selected) selected.remove(idx) else selected.add(idx)
-                        v.translationY = if (idx in selected) -dp(10).toFloat() else 0f
-                        v.background = bg(Color.rgb(250, 249, 243), if (idx in selected) Color.rgb(255, 188, 37) else Color.rgb(190, 199, 202))
+                        toggleHandCardSelection(card, displayHand)
+                        // 整摞提起/放下时，同步更新整摞每张牌的视觉状态。
+                        for (childIndex in 0 until handRow.childCount) {
+                            val child = handRow.getChildAt(childIndex)
+                            val childCard = displayHand.getOrNull(childIndex)
+                            val childPile = childCard?.let { pileFor(it) }
+                            val childColor = childPile?.let { pileColors[(it.id - 1) % pileColors.size] }
+                            child.translationY = if (childIndex in selected) -dp(10).toFloat() else 0f
+                            child.background = bg(Color.rgb(250, 249, 243),
+                                if (childIndex in selected) Color.rgb(255, 188, 37) else childColor ?: Color.rgb(190, 199, 202))
+                        }
                         true
                     }
                     android.view.MotionEvent.ACTION_MOVE -> {
@@ -433,10 +523,18 @@ class MainActivity : Activity() {
                                 kotlin.math.abs(x - (child.left + child.right) / 2f)
                             }
                             if (hit != null && dragVisited.add(hit)) {
-                                if (hit in selected) selected.remove(hit) else selected.add(hit)
-                                val child = handRow.getChildAt(hit)
-                                child.translationY = if (hit in selected) -dp(10).toFloat() else 0f
-                                child.background = bg(Color.rgb(250, 249, 243), if (hit in selected) Color.rgb(255, 188, 37) else Color.rgb(190, 199, 202))
+                                val hitCard = displayHand.getOrNull(hit)
+                                if (hitCard != null) toggleHandCardSelection(hitCard, displayHand)
+                                // 触摸滑动选牌时同步刷新当前手牌的提起/边框状态。
+                                for (childIndex in 0 until handRow.childCount) {
+                                    val child = handRow.getChildAt(childIndex)
+                                    val childCard = displayHand.getOrNull(childIndex)
+                                    val childPile = childCard?.let { pileFor(it) }
+                                    val childColor = childPile?.let { pileColors[(it.id - 1) % pileColors.size] }
+                                    child.translationY = if (childIndex in selected) -dp(10).toFloat() else 0f
+                                    child.background = bg(Color.rgb(250, 249, 243),
+                                        if (childIndex in selected) Color.rgb(255, 188, 37) else childColor ?: Color.rgb(190, 199, 202))
+                                }
                             }
                         }
                         true
@@ -475,6 +573,7 @@ class MainActivity : Activity() {
                 actionRow.addView(button("出牌") { if (turn == 0) userPlay() })
                 actionRow.addView(button("不出") { if (turn == 0) pass(0) })
                 actionRow.addView(button("清空") { selected.clear(); render() })
+                actionRow.addView(button("理牌") { organizeSelected() })
                 actionRow.addView(button("记牌器") { showCounter() })
             }
             Phase.FINISHED -> actionRow.addView(button("重新开局") { newRound() })
@@ -510,11 +609,13 @@ class MainActivity : Activity() {
     }
 
     private fun cardView(card: Card, isSelected: Boolean, w: Int, h: Int,
-                         overlap: Boolean = true, onClick: (() -> Unit)? = null): View {
+                         overlap: Boolean = true, onClick: (() -> Unit)? = null,
+                         pileColor: Int? = null): View {
         val color = if (card.red) Color.rgb(196, 31, 43) else Color.rgb(28, 35, 42)
         val view = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL; gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
-            background = bg(Color.rgb(250, 249, 243), if (isSelected) Color.rgb(255, 188, 37) else Color.rgb(190, 199, 202))
+            background = bg(Color.rgb(250, 249, 243),
+                if (isSelected) Color.rgb(255, 188, 37) else pileColor ?: Color.rgb(190, 199, 202))
             setPadding(dp(2), dp(2), dp(2), dp(1))
             translationY = if (isSelected) -dp(10).toFloat() else 0f
             if (onClick != null) setOnClickListener { onClick() }
@@ -651,7 +752,8 @@ class MainActivity : Activity() {
     }
 
     private fun userPlay() {
-        val cards = selected.mapNotNull { hands[0].getOrNull(it) }
+        val display = displayedUserHand()
+        val cards = selected.mapNotNull { display.getOrNull(it) }
         val move = Rules.classify(cards, true, true) ?: run { toast("牌型不合法"); return }
         if (!Rules.beats(move, lastMove)) { toast("你的牌不能大过上家"); return }
         applyMove(0, move)
@@ -712,7 +814,20 @@ class MainActivity : Activity() {
             2 -> unseen.groupingBy { it.rank }.eachCount().count { (rank, count) -> rank > move.power && count >= 2 }
             3 -> unseen.groupingBy { it.rank }.eachCount().count { (rank, count) -> rank > move.power && count >= 3 }
             12 -> unseen.groupingBy { it.rank }.eachCount().count { (rank, count) -> rank > move.power && count == 4 }
-            15 -> if (move.power == 1) 1 else 0
+            15 -> {
+                val fives = unseen.filter { it.rank == 5 }
+                val tens = unseen.filter { it.rank == 10 }
+                val kings = unseen.filter { it.rank == 13 }
+                var stronger = 0
+                for (five in fives) for (ten in tens) for (king in kings) {
+                    val suits = listOf(five.suit, ten.suit, king.suit).distinct()
+                    val power = if (suits.size != 1) 1 else when (suits.first()) {
+                        "♠" -> 5; "♥" -> 4; "♣" -> 3; "♦" -> 2; else -> 1
+                    }
+                    if (power > move.power) stronger++
+                }
+                stronger
+            }
             else -> 0
         }
         val divisor = when (move.type) { 1 -> 5.0; 2 -> 2.2; 3 -> 1.5; 12 -> 1.0; else -> 3.0 }
@@ -827,9 +942,13 @@ class MainActivity : Activity() {
 
     private fun applyMove(player: Int, move: Move) {
         hands[player].removeAll(move.cards.toSet())
+        if (player == 0) {
+            handPiles.forEach { pile -> pile.cards.removeAll(move.cards.toSet()) }
+            handPiles.removeAll { it.cards.isEmpty() }
+        }
         history.add(HistoryEntry(player, move))
         lastMove = move; lastPlayer = player; passes = 0
-        if (move.type == 12 || move.type == 13) multiplier *= 2
+        if (move.type == 12 || move.type == 13 || move.type == 15) multiplier *= 2
         selected.clear()
         if (hands[player].isEmpty()) { finish(player); return }
         turn = (player + 1) % 3 // 出牌方向：顺时针
@@ -925,7 +1044,34 @@ class MainActivity : Activity() {
             .setView(scroll)
             .setCancelable(false)
             .setPositiveButton("再来一局") { _, _ -> newRound() }
-            .setNegativeButton("返回牌桌", null)
+            .setNegativeButton("返回桌面") { _, _ -> showRemainingHands() }
+            .show()
+    }
+
+    private fun showRemainingHands() {
+        val content = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(16), dp(10), dp(16), dp(10))
+        }
+        for (p in 0..2) {
+            val role = if (p == landlord) "地主" else "农民"
+            content.addView(makeText("${names[p]}（$role）· 剩余 ${hands[p].size} 张",
+                14f, Color.rgb(255, 210, 110), true), LinearLayout.LayoutParams(-1, dp(30)))
+            val cards = hands[p].sortedWith(cardComparator)
+            val line = cards.joinToString("  ") { card ->
+                "${card.label()}${card.suit}"
+            }.ifEmpty { "已出完手牌" }
+            val text = makeText(line, 13f, Color.WHITE)
+            text.gravity = Gravity.LEFT or Gravity.CENTER_VERTICAL
+            content.addView(text, LinearLayout.LayoutParams(-1, -2).apply {
+                bottomMargin = dp(12)
+            })
+        }
+        val scroll = ScrollView(this).apply { isFillViewport = true; addView(content) }
+        AlertDialog.Builder(this)
+            .setTitle("本局剩余手牌公开")
+            .setView(scroll)
+            .setPositiveButton("返回桌面", null)
             .show()
     }
 
