@@ -24,7 +24,7 @@ data class Move(val cards: List<Card>, val type: Int, val power: Int) {
     val title: String get() = when (type) {
         1 -> "单张"; 2 -> "对子"; 3 -> "三不带"; 4 -> "三带一"; 5 -> "三带二"; 6 -> "顺子"; 7 -> "连对"
         8 -> "飞机带单牌"; 9 -> "飞机带双牌"; 10 -> "四带二"; 11 -> "四带两对"; 12 -> "炸弹"; 13 -> "王炸"
-        14 -> "飞机不带翅膀"; else -> "牌型"
+        14 -> "飞机不带翅膀"; 15 -> "五十K"; else -> "牌型"
     }
 }
 
@@ -39,6 +39,11 @@ object Rules {
         if (n == 2 && counts.size == 1) return Move(cards, 2, ranks[0])
         if (n == 3 && counts.size == 1) return Move(cards, 3, ranks[0])
         if (n == 4 && counts.size == 1) return Move(cards, 12, ranks[0])
+        // 五十K：5、10、K 各一张；同花色大于杂花色，但低于任何四张炸弹。
+        if (n == 3 && counts.size == 3 && counts.keys == setOf(5, 10, 13)) {
+            val suited = cards.map { it.suit }.distinct().size == 1
+            return Move(cards, 15, if (suited) 2 else 1)
+        }
 
         val tripleRank = counts.entries.firstOrNull { it.value == 3 }?.key
         if (n == 4 && tripleRank != null && counts.size == 2) return Move(cards, 4, tripleRank)
@@ -90,8 +95,10 @@ object Rules {
             previous == null -> true
             candidate.type == 13 -> previous.type != 13
             previous.type == 13 -> false
-            candidate.type == 12 -> previous.type != 12 || candidate.power > previous.power
+            candidate.type == 12 -> previous.type != 12 && previous.type != 13 || (previous.type == 12 && candidate.power > previous.power)
             previous.type == 12 -> false
+            candidate.type == 15 -> previous.type != 12 && previous.type != 13 && (previous.type != 15 || candidate.power > previous.power)
+            previous.type == 15 -> false
             else -> candidate.type == previous.type && candidate.cards.size == previous.cards.size && candidate.power > previous.power
         }
     }
@@ -133,6 +140,10 @@ object Rules {
             if (group.size >= 3) add(group.take(3))
             if (group.size == 4) add(group)
         }
+
+        // 五十K候选：5、10、K 各一张，允许杂花色或同花色。
+        val fives = byRank[5].orEmpty(); val tens = byRank[10].orEmpty(); val kings = byRank[13].orEmpty()
+        for (five in fives) for (ten in tens) for (king in kings) add(listOf(five, ten, king))
 
         // 三带一、三带二；翅膀按任意单张组合处理。
         byRank.values.filter { it.size >= 3 }.forEach { group ->
@@ -269,22 +280,68 @@ class MainActivity : Activity() {
 
     private fun newRoundWithBomb() {
         if ((phase != Phase.CALL && phase != Phase.ROB) || turn != 0 || goodHandPrepared) return
-        // 只交换真实牌对象，不重新发牌、不改变当前叫牌顺序。
-        val rank = (3..15).firstOrNull { r ->
-            val own = hands[0].count { it.rank == r }
-            own < 4 && hands.drop(1).sumOf { h -> h.count { it.rank == r } } >= 4 - own
-        } ?: run { toast("当前牌局无法换出炸弹"); return }
-        while (hands[0].count { it.rank == rank } < 4) {
-            val from = (1..2).first { p -> hands[p].any { it.rank == rank } }
-            val wanted = hands[from].first { it.rank == rank }
-            val exchange = hands[0].first { it.rank != rank }
-            hands[from].remove(wanted); hands[from].add(exchange)
-            hands[0].remove(exchange); hands[0].add(wanted)
+
+        // 在真实牌之间随机交换，搜索同时满足“真实炸弹 + 特殊牌型”的手牌，优先增加王的数量。
+        fun hasRealBomb(hand: List<Card>): Boolean = hand.groupingBy { it.rank }.eachCount().values.any { it == 4 } ||
+            (hand.any { it.rank == 17 } && hand.any { it.rank == 18 })
+        fun hasSpecial(hand: List<Card>): Boolean {
+            val c = hand.groupingBy { it.rank }.eachCount()
+            if (c.values.any { it == 3 }) return true // 三带
+            val singles = c.filterValues { it >= 1 }.keys.filter { it <= 14 }.sorted()
+            if (singles.size >= 5 && singles.zipWithNext().any { it.second == it.first + 1 }) {
+                var run = 1
+                for (i in 1 until singles.size) { run = if (singles[i] == singles[i-1] + 1) run + 1 else 1; if (run >= 5) return true }
+            }
+            val pairs = c.filterValues { it >= 2 }.keys.filter { it <= 14 }.sorted()
+            var run = 1
+            for (i in 1 until pairs.size) { run = if (pairs[i] == pairs[i-1] + 1) run + 1 else 1; if (run >= 3) return true }
+            val triples = c.filterValues { it >= 3 }.keys.filter { it <= 14 }.sorted()
+            run = 1
+            for (i in 1 until triples.size) { run = if (triples[i] == triples[i-1] + 1) run + 1 else 1; if (run >= 2) return true }
+            return false
         }
+        fun score(hand: List<Card>): Int {
+            val bomb = hasRealBomb(hand)
+            val special = hasSpecial(hand)
+            val kings = hand.count { it.rank == 17 || it.rank == 18 }
+            return (if (bomb) 10000 else 0) + (if (special) 3000 else 0) + kings * 1000 +
+                hand.groupingBy { it.rank }.eachCount().values.count { it == 3 } * 40
+        }
+
+        val original = hands.map { it.toMutableList() }
+        var best = original.map { it.toList() }
+        var bestScore = Int.MIN_VALUE
+        var bestValid = false
+        // 多次独立随机交换，保留满足条件且王最多的方案；牌只在玩家之间交换，不复制或丢失。
+        repeat(7000) {
+            val trial = original.map { it.toMutableList() }
+            repeat(Random.nextInt(2, 7)) {
+                val opponent = Random.nextInt(1, 3)
+                if (trial[0].isNotEmpty() && trial[opponent].isNotEmpty()) {
+                    val a = Random.nextInt(trial[0].size); val b = Random.nextInt(trial[opponent].size)
+                    val temp = trial[0][a]; trial[0][a] = trial[opponent][b]; trial[opponent][b] = temp
+                }
+            }
+            val valid = hasRealBomb(trial[0]) && hasSpecial(trial[0])
+            val value = score(trial[0])
+            if ((valid && !bestValid) || (valid == bestValid && value > bestScore)) {
+                best = trial.map { it.toList() }; bestScore = value; bestValid = valid
+            }
+        }
+        if (!bestValid) { toast("本次未能同时换出炸弹和特殊牌型，请重试"); return }
+        hands.forEachIndexed { i, hand -> hand.clear(); hand.addAll(best[i]) }
         hands.forEach { it.sortWith(cardComparator) }
+
+        // 换牌后重新进行叫地主流程，起始玩家重新随机，不沿用之前的叫牌结果。
+        bidLabels.fill(null)
+        landlord = -1; caller = -1; callAttempts = 0
+        robOrder = emptyList(); robIndex = 0; lastRobber = -1; robCount = 0
+        phase = Phase.CALL
+        turn = Random.nextInt(3); firstCaller = turn
+        lastMove = null; lastPlayer = -1; passes = 0
         goodHandPrepared = true
         selected.clear()
-        render()
+        render(); scheduleAi()
     }
 
     private fun render() {
@@ -655,6 +712,7 @@ class MainActivity : Activity() {
             2 -> unseen.groupingBy { it.rank }.eachCount().count { (rank, count) -> rank > move.power && count >= 2 }
             3 -> unseen.groupingBy { it.rank }.eachCount().count { (rank, count) -> rank > move.power && count >= 3 }
             12 -> unseen.groupingBy { it.rank }.eachCount().count { (rank, count) -> rank > move.power && count == 4 }
+            15 -> if (move.power == 1) 1 else 0
             else -> 0
         }
         val divisor = when (move.type) { 1 -> 5.0; 2 -> 2.2; 3 -> 1.5; 12 -> 1.0; else -> 3.0 }
@@ -664,6 +722,7 @@ class MainActivity : Activity() {
     private fun aiBombCost(move: Move, urgent: Boolean): Double = when (move.type) {
         13 -> if (urgent) 15.0 else 43.0
         12 -> if (urgent) 9.0 else 29.0
+        15 -> if (urgent) 1.0 else 4.0
         else -> 0.0
     }
 
@@ -792,6 +851,13 @@ class MainActivity : Activity() {
         finished = true
         val before = money.copyOf()
         val landlordWon = winner == landlord
+        val landlordPlayed = history.count { it.player == landlord && it.move != null }
+        val farmersPlayed = (0..2).filter { it != landlord }.sumOf { farmer ->
+            history.count { it.player == farmer && it.move != null }
+        }
+        val spring = landlordWon && farmersPlayed == 0
+        val antiSpring = !landlordWon && landlordPlayed == 1
+        if (spring || antiSpring) multiplier *= 2
         val amount = baseScore * multiplier
         val roundDelta = IntArray(3)
         if (landlordWon) {
