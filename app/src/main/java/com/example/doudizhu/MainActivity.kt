@@ -269,7 +269,7 @@ class MainActivity : Activity() {
         root.addView(handLabel, LinearLayout.LayoutParams(-1, dp(17)))
         val handScroll = HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false; clipChildren = false; clipToPadding = false; isFillViewport = true }
         handRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER or Gravity.BOTTOM; clipChildren = false; clipToPadding = false }
-        handScroll.addView(handRow, HorizontalScrollView.LayoutParams(-1, dp(72)))
+        handScroll.addView(handRow, LinearLayout.LayoutParams(-1, dp(72)))
         root.addView(handScroll, LinearLayout.LayoutParams(-1, dp(76)))
         hands[0].forEachIndexed { idx, card ->
             val view = cardView(card, idx in selected, dp(48), dp(68), onClick = null)
