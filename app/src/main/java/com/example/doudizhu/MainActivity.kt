@@ -604,13 +604,27 @@ class MainActivity : Activity() {
     }
 
     private fun showCounter() {
+        // 只使用玩家能看到的信息：自己的手牌、已经打出的牌，以及已公开且尚未打出的底牌。
+        // 绝不读取 AI 当前手牌，因此记牌器不会偷看隐藏信息。
+        val playedCards = history.flatMap { it.second.cards }
+        val knownBottomStillInHand = if (landlord >= 0 && landlord != 0) {
+            bottom.filterNot { it in playedCards }
+        } else {
+            emptyList() // 若用户是地主，底牌已包含在自己的手牌中，不能重复扣除。
+        }
+        val knownCards = hands[0] + playedCards + knownBottomStillInHand
         val ranks = (3..15).toList() + listOf(17, 18)
-        val remaining = hands.flatMap { it } + if (landlord < 0) bottom else emptyList()
         val message = ranks.reversed().joinToString("\n") { rank ->
             val label = when (rank) { 15 -> "2"; 18 -> "大王"; 17 -> "小王"; 14 -> "A"; 13 -> "K"; 12 -> "Q"; 11 -> "J"; else -> rank.toString() }
-            "$label：${remaining.count { it.rank == rank }} / ${if (rank >= 17) 1 else 4}"
+            val total = if (rank >= 17) 1 else 4
+            val unseen = (total - knownCards.count { it.rank == rank }).coerceAtLeast(0)
+            "$label：$unseen / $total"
         }
-        AlertDialog.Builder(this).setTitle("记牌器（剩余 / 总数）").setMessage(message).setPositiveButton("关闭", null).show()
+        AlertDialog.Builder(this)
+            .setTitle("记牌器（未见牌数 / 总数）")
+            .setMessage(message)
+            .setPositiveButton("关闭", null)
+            .show()
     }
 
     private fun toast(message: String) = Toast.makeText(this, message, Toast.LENGTH_SHORT).show()
