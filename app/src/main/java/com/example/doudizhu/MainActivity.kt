@@ -96,18 +96,89 @@ object Rules {
         }
     }
 
-    fun combinations(hand: List<Card>, tripleBare: Boolean, airplaneBare: Boolean): List<Move> {
-        val out = mutableListOf<Move>()
-        val n = hand.size
-        if (n > 20) return out
-        for (mask in 1 until (1 shl n)) {
-            val size = Integer.bitCount(mask)
-            if (size !in 1..20) continue
-            val cards = ArrayList<Card>(size)
-            for (i in 0 until n) if ((mask and (1 shl i)) != 0) cards.add(hand[i])
-            classify(cards, tripleBare, airplaneBare)?.let { out.add(it) }
+    // 按牌型生成候选，不再枚举 2^手牌数 个子集，避免 AI 思考时做百万级无效判断。
+    private fun <T> choose(items: List<T>, count: Int, limit: Int = 120): List<List<T>> {
+        if (count < 0 || count > items.size) return emptyList()
+        if (count == 0) return listOf(emptyList())
+        val result = mutableListOf<List<T>>()
+        fun walk(start: Int, picked: MutableList<T>) {
+            if (result.size >= limit) return
+            if (picked.size == count) { result.add(picked.toList()); return }
+            val needed = count - picked.size
+            for (i in start..items.size - needed) {
+                picked.add(items[i]); walk(i + 1, picked); picked.removeAt(picked.lastIndex)
+                if (result.size >= limit) return
+            }
         }
-        return out.distinctBy { it.cards.map { c -> "${c.rank}${c.suit}" }.sorted().joinToString("|") }
+        walk(0, mutableListOf())
+        return result
+    }
+
+    fun candidates(hand: List<Card>, tripleBare: Boolean, airplaneBare: Boolean): List<Move> {
+        val out = LinkedHashMap<String, Move>()
+        fun add(cards: List<Card>) {
+            val move = classify(cards, tripleBare, airplaneBare) ?: return
+            val key = cards.map { "${it.rank}${it.suit}" }.sorted().joinToString("|")
+            out.putIfAbsent(key, move)
+        }
+        val byRank = hand.groupBy { it.rank }.mapValues { it.value.sortedBy { c -> c.suit } }
+
+        // 单张、对子、三张和炸弹。
+        hand.forEach { add(listOf(it)) }
+        if (byRank[17]?.isNotEmpty() == true && byRank[18]?.isNotEmpty() == true) {
+            add(listOf(byRank.getValue(17).first(), byRank.getValue(18).first()))
+        }
+        byRank.values.forEach { group ->
+            if (group.size >= 2) add(group.take(2))
+            if (group.size >= 3) add(group.take(3))
+            if (group.size == 4) add(group)
+        }
+
+        // 三带一、三带二；翅膀按任意单张组合处理。
+        byRank.values.filter { it.size >= 3 }.forEach { group ->
+            val core = group.take(3)
+            val rest = hand.filterNot { it in core }
+            choose(rest, 1, 80).forEach { add(core + it) }
+            choose(rest, 2, 120).forEach { add(core + it) }
+        }
+
+        // 顺子：同点数有多张时选一张即可，避免产生只因花色不同的重复候选。
+        for (length in 5..12) for (start in 3..(15 - length)) {
+            val ranks = (start until start + length).toList()
+            if (ranks.all { byRank[it]?.isNotEmpty() == true }) {
+                add(ranks.map { byRank.getValue(it).first() })
+            }
+        }
+
+        // 连对：每个点数取两张。
+        for (length in 3..10) for (start in 3..(15 - length)) {
+            val ranks = (start until start + length).toList()
+            if (ranks.all { (byRank[it]?.size ?: 0) >= 2 }) {
+                add(ranks.flatMap { byRank.getValue(it).take(2) })
+            }
+        }
+
+        // N 连飞机，可不带、带 N 张或 2N 张任意翅膀。
+        for (coreCount in 2..6) for (start in 3..(15 - coreCount)) {
+            val ranks = (start until start + coreCount).toList()
+            if (!ranks.all { (byRank[it]?.size ?: 0) >= 3 }) continue
+            val core = ranks.flatMap { byRank.getValue(it).take(3) }
+            if (airplaneBare) add(core)
+            val rest = hand.filterNot { it in core }
+            choose(rest, coreCount, 100).forEach { add(core + it) }
+            choose(rest, coreCount * 2, 140).forEach { add(core + it) }
+        }
+
+        // 四带二、四带两对。
+        byRank.values.filter { it.size == 4 }.forEach { quad ->
+            val rest = hand.filterNot { it in quad }
+            choose(rest, 2, 120).forEach { add(quad + it) }
+            val pairRanks = byRank.filter { (rank, cards) -> rank != quad.first().rank && cards.size >= 2 }.values.toList()
+            for (i in pairRanks.indices) for (j in i + 1 until pairRanks.size) {
+                add(quad + pairRanks[i].take(2) + pairRanks[j].take(2))
+            }
+        }
+        return out.values.toList()
     }
 }
 
@@ -316,7 +387,7 @@ class MainActivity : Activity() {
                     android.view.MotionEvent.ACTION_UP, android.view.MotionEvent.ACTION_CANCEL -> {
                         handDragging = false
                         handScroll.requestDisallowInterceptTouchEvent(false)
-                        render()
+                        // 选牌状态已在触摸过程中直接更新；此处不重建牌桌，避免出牌记录闪烁。
                         true
                     }
                     else -> true
@@ -529,20 +600,105 @@ class MainActivity : Activity() {
         applyMove(0, move)
     }
 
+    private fun sameTeam(a: Int, b: Int): Boolean =
+        a == b || (landlord >= 0 && (a == landlord) == (b == landlord))
+
+    // 只根据自己手牌、公开出牌和公开剩余张数推断；不会读取队友或对手的隐藏手牌。
+    private fun aiHandCost(cards: List<Card>): Double {
+        if (cards.isEmpty()) return 0.0
+        val counts = cards.groupingBy { it.rank }.eachCount()
+        var cost = cards.size * 10.0
+        counts.forEach { (rank, count) ->
+            cost += when (count) {
+                1 -> 5.0
+                2 -> 1.2
+                3 -> -1.0
+                else -> -3.5
+            }
+            // 高点数单牌有控制价值，尽量留到关键时刻。
+            if (count == 1) cost -= rank * 0.035
+        }
+        val singles = counts.filterValues { it >= 1 }.keys.sorted()
+        var run = 1
+        for (i in 1 until singles.size) {
+            if (singles[i] == singles[i - 1] + 1 && singles[i] <= 14) run++
+            else { if (run >= 5) cost -= (run - 4) * 1.8; run = 1 }
+        }
+        if (run >= 5) cost -= (run - 4) * 1.8
+        val pairRanks = counts.filterValues { it >= 2 }.keys.sorted()
+        run = 1
+        for (i in 1 until pairRanks.size) {
+            if (pairRanks[i] == pairRanks[i - 1] + 1 && pairRanks[i] <= 14) run++
+            else { if (run >= 3) cost -= (run - 2) * 2.2; run = 1 }
+        }
+        if (run >= 3) cost -= (run - 2) * 2.2
+        return cost
+    }
+
+    private fun aiSplitPenalty(before: List<Card>, after: List<Card>): Double {
+        val old = before.groupingBy { it.rank }.eachCount()
+        val now = after.groupingBy { it.rank }.eachCount()
+        var penalty = 0.0
+        old.forEach { (rank, count) ->
+            val left = now[rank] ?: 0
+            if (count >= 2 && left == 1) penalty += 7.0
+            if (count >= 3 && left == 2) penalty += 2.5
+            if (count == 4 && left == 3) penalty += 2.0
+        }
+        return penalty
+    }
+
     private fun aiPlay() {
         val player = turn
         val handSnapshot = hands[player].toList()
         val previousSnapshot = lastMove
         val lastPlayerSnapshot = lastPlayer
+        val nextPlayer = (player + 1) % 3
+        val nextPlayerCards = hands[nextPlayer].size // 只使用公开张数
+        val teammateLead = previousSnapshot != null && lastPlayerSnapshot >= 0 &&
+            lastPlayerSnapshot != player && sameTeam(player, lastPlayerSnapshot)
+        val mustBlock = !sameTeam(player, nextPlayer) && nextPlayerCards <= 2
+        val played = history.flatMap { it.move?.cards ?: emptyList() }
+        val fullDeck = buildList {
+            for (suit in listOf("♠", "♥", "♣", "♦")) for (rank in 3..15) add(Card(rank, suit))
+            add(Card(17, "")); add(Card(18, ""))
+        }
+        val unseen = fullDeck.filterNot { it in handSnapshot || it in played }
+
         aiScheduled = true
         Thread {
-            val options = Rules.combinations(handSnapshot, true, true)
-                .filter { Rules.beats(it, previousSnapshot) }
-            val chosen = if (previousSnapshot == null || lastPlayerSnapshot == player) {
-                options.minByOrNull { it.cards.size * 100 + it.power }
-            } else {
-                options.filter { it.type != 12 && it.type != 13 }.minByOrNull { it.power }
-                    ?: options.minByOrNull { it.power }
+            val all = Rules.candidates(handSnapshot, true, true)
+            val legal = all.filter { Rules.beats(it, previousSnapshot) }
+            val chosen: Move? = when {
+                // 队友已经占住牌权时原则上让牌；只有下家对手即将走牌才考虑拦截。
+                teammateLead && !mustBlock -> null
+                previousSnapshot == null || lastPlayerSnapshot == player -> {
+                    legal.minByOrNull { move ->
+                        val left = handSnapshot.filterNot { it in move.cards }
+                        val bombPenalty = if (move.type == 12) 22.0 else if (move.type == 13) 40.0 else 0.0
+                        val shapePenalty = when (move.type) {
+                            1 -> 1.8; 2 -> 0.8; 3, 4, 5, 6, 7, 8, 9, 10, 11, 14 -> -1.0
+                            else -> 0.0
+                        }
+                        val uncertainHigher = if (move.type == 1) unseen.count { it.rank > move.power } * 0.10 else 0.0
+                        aiHandCost(left) + aiSplitPenalty(handSnapshot, left) + bombPenalty + shapePenalty +
+                            move.power * 0.025 + uncertainHigher
+                    }
+                }
+                else -> {
+                    val ordinary = legal.filter { it.type != 12 && it.type != 13 }
+                    val pool = if (ordinary.isNotEmpty()) ordinary else if (mustBlock) legal else emptyList()
+                    val best = pool.minByOrNull { move ->
+                        val left = handSnapshot.filterNot { it in move.cards }
+                        val bombPenalty = if (move.type == 12) 28.0 else if (move.type == 13) 45.0 else 0.0
+                        val highPenalty = if (mustBlock) move.power * 0.008 else move.power * 0.035
+                        aiHandCost(left) + aiSplitPenalty(handSnapshot, left) + bombPenalty + highPenalty
+                    }
+                    if (best != null && !mustBlock) {
+                        val improvement = aiHandCost(handSnapshot) - aiHandCost(handSnapshot.filterNot { it in best.cards })
+                        if (improvement < 5.0) null else best
+                    } else best
+                }
             }
             runOnUiThread {
                 aiScheduled = false
@@ -651,12 +807,19 @@ class MainActivity : Activity() {
 
     private fun showCounter() {
         val ranks = (3..15).toList() + listOf(17, 18)
-        val remaining = hands.flatMap { it } + if (landlord < 0) bottom else emptyList()
+        val played = history.flatMap { it.move?.cards ?: emptyList() }
+        // 54 张牌扣除自己的当前手牌和所有已公开打出的牌，显示其余玩家尚未打出的牌。
+        // 此结果只在用户点击记牌器时计算，不传给 AI 决策。
+        val fullDeck = buildList {
+            for (suit in listOf("♠", "♥", "♣", "♦")) for (rank in 3..15) add(Card(rank, suit))
+            add(Card(17, "")); add(Card(18, ""))
+        }
+        val remaining = fullDeck.filterNot { it in hands[0] || it in played }
         val message = ranks.reversed().joinToString("\n") { rank ->
             val label = when (rank) { 15 -> "2"; 18 -> "大王"; 17 -> "小王"; 14 -> "A"; 13 -> "K"; 12 -> "Q"; 11 -> "J"; else -> rank.toString() }
             "$label：${remaining.count { it.rank == rank }} / ${if (rank >= 17) 1 else 4}"
         }
-        AlertDialog.Builder(this).setTitle("记牌器（剩余 / 总数）").setMessage(message).setPositiveButton("关闭", null).show()
+        AlertDialog.Builder(this).setTitle("记牌器（其他玩家未出 / 总数）").setMessage(message).setPositiveButton("关闭", null).show()
     }
 
     private fun toast(message: String) = Toast.makeText(this, message, Toast.LENGTH_SHORT).show()
