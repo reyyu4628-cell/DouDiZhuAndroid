@@ -246,6 +246,7 @@ class MainActivity : Activity() {
     private lateinit var status: TextView
     private lateinit var tableHistory: LinearLayout
     private lateinit var handRow: LinearLayout
+    private lateinit var handScrollView: HorizontalScrollView
     private lateinit var actionRow: LinearLayout
     private lateinit var moneyText: TextView
     private lateinit var bottomRow: LinearLayout
@@ -388,7 +389,7 @@ class MainActivity : Activity() {
         if (existing != null) {
             handPiles.remove(existing)
             selected.clear()
-            render()
+            refreshHandOnly()
             toast("已解除理牌")
             return
         }
@@ -398,7 +399,7 @@ class MainActivity : Activity() {
         handPiles.removeAll { pile -> pile.cards.any { it in cards } }
         handPiles.add(0, HandPile(nextPileId++, cards.toMutableList()))
         selected.clear()
-        render()
+        refreshHandOnly()
         toast("已理成一摞")
     }
 
@@ -485,71 +486,11 @@ class MainActivity : Activity() {
         val handLabel = makeText("我的手牌  ${hands[0].size} 张（点击或滑动选牌）$userBid", 10f, Color.rgb(220, 235, 226))
         handLabel.gravity = Gravity.LEFT or Gravity.CENTER_VERTICAL
         root.addView(handLabel, LinearLayout.LayoutParams(-1, dp(17)))
-        val handScroll = HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false; clipChildren = false; clipToPadding = false; isFillViewport = true }
+        handScrollView = HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false; clipChildren = false; clipToPadding = false; isFillViewport = true }
         handRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER or Gravity.BOTTOM; clipChildren = false; clipToPadding = false }
-        handScroll.addView(handRow, LinearLayout.LayoutParams(-1, dp(72)))
-        root.addView(handScroll, LinearLayout.LayoutParams(-1, dp(76)))
-        val displayHand = displayedUserHand()
-        displayHand.forEachIndexed { idx, card ->
-            val pile = pileFor(card)
-            val pileColor = pile?.let { pileColors[(it.id - 1) % pileColors.size] }
-            val view = cardView(card, idx in selected, dp(48), dp(68), onClick = null, pileColor = pileColor)
-            view.setOnTouchListener { v, event ->
-                when (event.actionMasked) {
-                    android.view.MotionEvent.ACTION_DOWN -> {
-                        handScroll.requestDisallowInterceptTouchEvent(true)
-                        handDragging = true
-                        dragVisited.clear()
-                        dragVisited.add(idx)
-                        toggleHandCardSelection(card, displayHand)
-                        // 整摞提起/放下时，同步更新整摞每张牌的视觉状态。
-                        for (childIndex in 0 until handRow.childCount) {
-                            val child = handRow.getChildAt(childIndex)
-                            val childCard = displayHand.getOrNull(childIndex)
-                            val childPile = childCard?.let { pileFor(it) }
-                            val childColor = childPile?.let { pileColors[(it.id - 1) % pileColors.size] }
-                            child.translationY = if (childIndex in selected) -dp(10).toFloat() else 0f
-                            child.background = bg(Color.rgb(250, 249, 243),
-                                if (childIndex in selected) Color.rgb(255, 188, 37) else childColor ?: Color.rgb(190, 199, 202))
-                        }
-                        true
-                    }
-                    android.view.MotionEvent.ACTION_MOVE -> {
-                        if (handDragging) {
-                            val loc = IntArray(2); handRow.getLocationOnScreen(loc)
-                            val x = event.rawX - loc[0]
-                            val hit = (0 until handRow.childCount).minByOrNull { i ->
-                                val child = handRow.getChildAt(i)
-                                kotlin.math.abs(x - (child.left + child.right) / 2f)
-                            }
-                            if (hit != null && dragVisited.add(hit)) {
-                                val hitCard = displayHand.getOrNull(hit)
-                                if (hitCard != null) toggleHandCardSelection(hitCard, displayHand)
-                                // 触摸滑动选牌时同步刷新当前手牌的提起/边框状态。
-                                for (childIndex in 0 until handRow.childCount) {
-                                    val child = handRow.getChildAt(childIndex)
-                                    val childCard = displayHand.getOrNull(childIndex)
-                                    val childPile = childCard?.let { pileFor(it) }
-                                    val childColor = childPile?.let { pileColors[(it.id - 1) % pileColors.size] }
-                                    child.translationY = if (childIndex in selected) -dp(10).toFloat() else 0f
-                                    child.background = bg(Color.rgb(250, 249, 243),
-                                        if (childIndex in selected) Color.rgb(255, 188, 37) else childColor ?: Color.rgb(190, 199, 202))
-                                }
-                            }
-                        }
-                        true
-                    }
-                    android.view.MotionEvent.ACTION_UP, android.view.MotionEvent.ACTION_CANCEL -> {
-                        handDragging = false
-                        handScroll.requestDisallowInterceptTouchEvent(false)
-                        // 选牌状态已在触摸过程中直接更新；此处不重建牌桌，避免出牌记录闪烁。
-                        true
-                    }
-                    else -> true
-                }
-            }
-            handRow.addView(view)
-        }
+        handScrollView.addView(handRow, LinearLayout.LayoutParams(-1, dp(72)))
+        root.addView(handScrollView, LinearLayout.LayoutParams(-1, dp(76)))
+        renderHandCards()
 
         actionRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER; setPadding(0, dp(1), 0, 0) }
         when (phase) {
@@ -581,6 +522,70 @@ class MainActivity : Activity() {
         if (phase != Phase.FINISHED) actionRow.addView(button("重开") { newRound() })
         root.addView(actionRow)
         renderHistory()
+    }
+
+    // 只重绘手牌区域，不重建整张牌桌，避免出牌记录和中间区域闪烁。
+    private fun refreshHandOnly() {
+        if (!::handRow.isInitialized || isFinishing) return
+        renderHandCards()
+    }
+
+    private fun renderHandCards() {
+        if (!::handRow.isInitialized) return
+        handRow.removeAllViews()
+        val displayHand = displayedUserHand()
+        displayHand.forEachIndexed { idx, card ->
+            val pile = pileFor(card)
+            val pileColor = pile?.let { pileColors[(it.id - 1) % pileColors.size] }
+            val view = cardView(card, idx in selected, dp(48), dp(68), onClick = null, pileColor = pileColor)
+            view.setOnTouchListener { _, event ->
+                when (event.actionMasked) {
+                    android.view.MotionEvent.ACTION_DOWN -> {
+                        handScrollView.requestDisallowInterceptTouchEvent(true)
+                        handDragging = true
+                        dragVisited.clear()
+                        dragVisited.add(idx)
+                        toggleHandCardSelection(card, displayHand)
+                        updateHandCardVisuals(displayHand)
+                        true
+                    }
+                    android.view.MotionEvent.ACTION_MOVE -> {
+                        if (handDragging) {
+                            val loc = IntArray(2); handRow.getLocationOnScreen(loc)
+                            val x = event.rawX - loc[0]
+                            val hit = (0 until handRow.childCount).minByOrNull { i ->
+                                val child = handRow.getChildAt(i)
+                                kotlin.math.abs(x - (child.left + child.right) / 2f)
+                            }
+                            if (hit != null && dragVisited.add(hit)) {
+                                displayHand.getOrNull(hit)?.let { toggleHandCardSelection(it, displayHand) }
+                                updateHandCardVisuals(displayHand)
+                            }
+                        }
+                        true
+                    }
+                    android.view.MotionEvent.ACTION_UP, android.view.MotionEvent.ACTION_CANCEL -> {
+                        handDragging = false
+                        handScrollView.requestDisallowInterceptTouchEvent(false)
+                        true
+                    }
+                    else -> true
+                }
+            }
+            handRow.addView(view)
+        }
+    }
+
+    private fun updateHandCardVisuals(displayHand: List<Card>) {
+        for (i in 0 until handRow.childCount) {
+            val child = handRow.getChildAt(i)
+            val card = displayHand.getOrNull(i) ?: continue
+            val pile = pileFor(card)
+            val pileColor = pile?.let { pileColors[(it.id - 1) % pileColors.size] }
+            child.translationY = if (i in selected) -dp(10).toFloat() else 0f
+            child.background = bg(Color.rgb(250, 249, 243),
+                if (i in selected) Color.rgb(255, 188, 37) else pileColor ?: Color.rgb(190, 199, 202))
+        }
     }
 
     private fun playerPanel(p: Int): View {
@@ -1051,28 +1056,48 @@ class MainActivity : Activity() {
     private fun showRemainingHands() {
         val content = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(16), dp(10), dp(16), dp(10))
+            setPadding(dp(12), dp(10), dp(12), dp(10))
+            setBackgroundColor(Color.rgb(18, 49, 45))
         }
         for (p in 0..2) {
             val role = if (p == landlord) "地主" else "农民"
             content.addView(makeText("${names[p]}（$role）· 剩余 ${hands[p].size} 张",
                 14f, Color.rgb(255, 210, 110), true), LinearLayout.LayoutParams(-1, dp(30)))
-            val cards = hands[p].sortedWith(cardComparator)
-            val line = cards.joinToString("  ") { card ->
-                "${card.label()}${card.suit}"
-            }.ifEmpty { "已出完手牌" }
-            val text = makeText(line, 13f, Color.WHITE)
-            text.gravity = Gravity.LEFT or Gravity.CENTER_VERTICAL
-            content.addView(text, LinearLayout.LayoutParams(-1, -2).apply {
-                bottomMargin = dp(12)
-            })
+            val row = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                clipChildren = false
+                clipToPadding = false
+            }
+            hands[p].sortedWith(cardComparator).forEach { card ->
+                row.addView(cardView(card, false, dp(38), dp(54), overlap = false),
+                    LinearLayout.LayoutParams(dp(40), dp(56)).apply { rightMargin = dp(2) })
+            }
+            if (hands[p].isEmpty()) {
+                content.addView(makeText("已出完手牌", 12f, Color.WHITE), LinearLayout.LayoutParams(-1, dp(30)))
+            } else {
+                val cardScroll = HorizontalScrollView(this).apply {
+                    isHorizontalScrollBarEnabled = true
+                    clipChildren = false
+                    clipToPadding = false
+                    addView(row)
+                }
+                content.addView(cardScroll, LinearLayout.LayoutParams(-1, dp(62)))
+            }
+            content.addView(View(this), LinearLayout.LayoutParams(-1, dp(10)))
         }
         val scroll = ScrollView(this).apply { isFillViewport = true; addView(content) }
-        AlertDialog.Builder(this)
+        val dialog = AlertDialog.Builder(this)
             .setTitle("本局剩余手牌公开")
             .setView(scroll)
             .setPositiveButton("返回桌面", null)
-            .show()
+            .create()
+        dialog.setOnShowListener {
+            dialog.window?.setBackgroundDrawableResource(android.R.color.background_dark)
+            dialog.getButton(AlertDialog.BUTTON_POSITIVE)?.setTextColor(Color.rgb(0, 150, 130))
+            dialog.findViewById<TextView>(android.R.id.alertTitle)?.setTextColor(Color.WHITE)
+        }
+        dialog.show()
     }
 
     private fun showCounter() {
