@@ -1095,7 +1095,6 @@ class MainActivity : Activity() {
         dialog.setOnShowListener {
             dialog.window?.setBackgroundDrawableResource(android.R.color.background_dark)
             dialog.getButton(AlertDialog.BUTTON_POSITIVE)?.setTextColor(Color.rgb(0, 150, 130))
-            dialog.findViewById<TextView>(android.R.id.alertTitle)?.setTextColor(Color.WHITE)
         }
         dialog.show()
     }
