@@ -151,6 +151,8 @@ class MainActivity : Activity() {
     private lateinit var actionRow: LinearLayout
     private lateinit var moneyText: TextView
     private lateinit var bottomRow: LinearLayout
+    // 将界面重建延后到当前触摸/布局流程结束后，并合并同一帧内的重复刷新。
+    private var renderPosted = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -215,6 +217,15 @@ class MainActivity : Activity() {
     }
 
     private fun render() {
+        if (renderPosted || isFinishing) return
+        renderPosted = true
+        window.decorView.post {
+            renderPosted = false
+            if (!isFinishing) renderNow()
+        }
+    }
+
+    private fun renderNow() {
         root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL; setPadding(dp(8), dp(3), dp(8), dp(3))
             background = GradientDrawable(GradientDrawable.Orientation.TL_BR,
@@ -447,7 +458,7 @@ class MainActivity : Activity() {
             if (callAttempts >= 3) {
                 render()
                 val currentRound = roundSerial
-                root.postDelayed({ if (currentRound == roundSerial) newRound() }, 900)
+                window.decorView.postDelayed({ if (currentRound == roundSerial && !isFinishing) newRound() }, 900)
                 return
             }
             turn = (player + 1) % 3
@@ -504,8 +515,8 @@ class MainActivity : Activity() {
         aiScheduled = true
         val currentRound = roundSerial
         val delay = Random.nextLong(1100, 1901)
-        root.postDelayed({
-            if (currentRound != roundSerial) return@postDelayed
+        window.decorView.postDelayed({
+            if (currentRound != roundSerial || isFinishing) return@postDelayed
             aiScheduled = false
             if (turn != 0 && phase != Phase.FINISHED) aiCallOrRob()
         }, delay)
