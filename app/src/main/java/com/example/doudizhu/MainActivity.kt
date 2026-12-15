@@ -648,56 +648,114 @@ class MainActivity : Activity() {
         return penalty
     }
 
+    // 估算一手牌被未知对手压制的风险。只使用自己手牌和公开已出牌，不读取任何隐藏手牌。
+    private fun aiHigherCardRisk(move: Move, unseen: List<Card>): Double {
+        val higher = when (move.type) {
+            1 -> unseen.count { it.rank > move.power }
+            2 -> unseen.groupingBy { it.rank }.eachCount().count { (rank, count) -> rank > move.power && count >= 2 }
+            3 -> unseen.groupingBy { it.rank }.eachCount().count { (rank, count) -> rank > move.power && count >= 3 }
+            12 -> unseen.groupingBy { it.rank }.eachCount().count { (rank, count) -> rank > move.power && count == 4 }
+            else -> 0
+        }
+        val divisor = when (move.type) { 1 -> 5.0; 2 -> 2.2; 3 -> 1.5; 12 -> 1.0; else -> 3.0 }
+        return (higher / divisor).coerceAtMost(8.0)
+    }
+
+    private fun aiBombCost(move: Move, urgent: Boolean): Double = when (move.type) {
+        13 -> if (urgent) 15.0 else 43.0
+        12 -> if (urgent) 9.0 else 29.0
+        else -> 0.0
+    }
+
     private fun aiPlay() {
         val player = turn
         val handSnapshot = hands[player].toList()
         val previousSnapshot = lastMove
         val lastPlayerSnapshot = lastPlayer
         val nextPlayer = (player + 1) % 3
-        val nextPlayerCards = hands[nextPlayer].size // 只使用公开张数
-        val teammateLead = previousSnapshot != null && lastPlayerSnapshot >= 0 &&
+        val previousPlayerCards = if (lastPlayerSnapshot in 0..2) hands[lastPlayerSnapshot].size else 17
+        val nextPlayerCards = hands[nextPlayer].size // 公开剩余张数
+        val previousIsTeammate = previousSnapshot != null && lastPlayerSnapshot >= 0 &&
             lastPlayerSnapshot != player && sameTeam(player, lastPlayerSnapshot)
-        val mustBlock = !sameTeam(player, nextPlayer) && nextPlayerCards <= 2
+        val nextIsTeammate = sameTeam(player, nextPlayer)
         val played = history.flatMap { it.move?.cards ?: emptyList() }
         val fullDeck = buildList {
             for (suit in listOf("♠", "♥", "♣", "♦")) for (rank in 3..15) add(Card(rank, suit))
             add(Card(17, "")); add(Card(18, ""))
         }
         val unseen = fullDeck.filterNot { it in handSnapshot || it in played }
+        val handCostBefore = aiHandCost(handSnapshot)
 
         aiScheduled = true
         Thread {
             val all = Rules.candidates(handSnapshot, true, true)
             val legal = all.filter { Rules.beats(it, previousSnapshot) }
-            val chosen: Move? = when {
-                // 队友已经占住牌权时原则上让牌；只有下家对手即将走牌才考虑拦截。
-                teammateLead && !mustBlock -> null
-                previousSnapshot == null || lastPlayerSnapshot == player -> {
-                    legal.minByOrNull { move ->
-                        val left = handSnapshot.filterNot { it in move.cards }
-                        val bombPenalty = if (move.type == 12) 22.0 else if (move.type == 13) 40.0 else 0.0
-                        val shapePenalty = when (move.type) {
-                            1 -> 1.8; 2 -> 0.8; 3, 4, 5, 6, 7, 8, 9, 10, 11, 14 -> -1.0
-                            else -> 0.0
-                        }
-                        val uncertainHigher = if (move.type == 1) unseen.count { it.rank > move.power } * 0.10 else 0.0
-                        aiHandCost(left) + aiSplitPenalty(handSnapshot, left) + bombPenalty + shapePenalty +
-                            move.power * 0.025 + uncertainHigher
+            val leading = previousSnapshot == null || lastPlayerSnapshot == player
+            val opponentAboutToFinish = !nextIsTeammate && nextPlayerCards <= 2
+            val opponentLeaderAboutToFinish = previousSnapshot != null &&
+                lastPlayerSnapshot in 0..2 && !sameTeam(player, lastPlayerSnapshot) && previousPlayerCards <= 2
+            val urgent = opponentAboutToFinish || opponentLeaderAboutToFinish
+
+            val chosen: Move? = if (leading) {
+                // 领出时优先减少整手牌的后续难度，而不是只追求一次出最多张。
+                legal.minByOrNull { move ->
+                    val left = handSnapshot.filterNot { it in move.cards }
+                    val bombPenalty = aiBombCost(move, false)
+                    val shapePenalty = when (move.type) {
+                        1 -> 2.4
+                        2 -> 1.0
+                        3, 4, 5, 6, 7, 8, 9, 10, 11, 14 -> -1.8
+                        else -> 0.0
                     }
+                    val highCardCost = when (move.type) {
+                        1 -> move.power * 0.07
+                        2, 3 -> move.power * 0.035
+                        else -> move.power * 0.012
+                    }
+                    val controlValue = if (move.type in 12..13) -3.0 else 0.0
+                    aiHandCost(left) + aiSplitPenalty(handSnapshot, left) + bombPenalty +
+                        shapePenalty + highCardCost + controlValue
                 }
-                else -> {
-                    val ordinary = legal.filter { it.type != 12 && it.type != 13 }
-                    val pool = if (ordinary.isNotEmpty()) ordinary else if (mustBlock) legal else emptyList()
-                    val best = pool.minByOrNull { move ->
-                        val left = handSnapshot.filterNot { it in move.cards }
-                        val bombPenalty = if (move.type == 12) 28.0 else if (move.type == 13) 45.0 else 0.0
-                        val highPenalty = if (mustBlock) move.power * 0.008 else move.power * 0.035
-                        aiHandCost(left) + aiSplitPenalty(handSnapshot, left) + bombPenalty + highPenalty
+            } else {
+                // 跟牌时把“过牌”也当作一个真实候选，与压队友、压对手的收益进行比较。
+                val passScore = handCostBefore + when {
+                    previousIsTeammate && !urgent -> -5.0 // 队友领牌且后手安全，优先把机会留给队友
+                    previousIsTeammate && urgent -> 13.0  // 对手马上可能走完，不能无条件放行
+                    nextIsTeammate && !opponentLeaderAboutToFinish -> -3.5 // 下家是队友，让队友有机会接管
+                    opponentLeaderAboutToFinish -> 18.0
+                    else -> 0.0
+                }
+
+                val scored = legal.map { move ->
+                    val left = handSnapshot.filterNot { it in move.cards }
+                    val split = aiSplitPenalty(handSnapshot, left)
+                    val remaining = aiHandCost(left)
+                    val risk = aiHigherCardRisk(move, unseen)
+                    val highCardCost = when (move.type) {
+                        1 -> move.power * 0.045
+                        2, 3 -> move.power * 0.025
+                        12, 13 -> move.power * 0.01
+                        else -> move.power * 0.008
                     }
-                    if (best != null && !mustBlock) {
-                        val improvement = aiHandCost(handSnapshot) - aiHandCost(handSnapshot.filterNot { it in best.cards })
-                        if (improvement < 5.0) null else best
-                    } else best
+                    val canFinish = left.isEmpty()
+                    val takesControl = if (canFinish) -1000.0 else -2.0
+                    val blocksThreat = if (urgent) -16.0 else 0.0
+                    val cutsOffTeammate = if (previousIsTeammate) 10.0 else 0.0
+                    val letsTeammateRespond = if (nextIsTeammate && !urgent) 7.0 else 0.0
+                    val bombPenalty = aiBombCost(move, urgent || canFinish)
+                    val value = remaining + split + risk + highCardCost + bombPenalty +
+                        takesControl + blocksThreat + cutsOffTeammate + letsTeammateRespond
+                    move to value
+                }
+
+                val best = scored.minByOrNull { it.second }
+                if (best == null || best.second >= passScore) {
+                    null
+                } else {
+                    val improvement = passScore - best.second
+                    // 不设“队友出牌绝不接”的硬规则；只在收益足够时截胡。
+                    if (!urgent && !previousIsTeammate && improvement < 3.0) null
+                    else best.first
                 }
             }
             runOnUiThread {
