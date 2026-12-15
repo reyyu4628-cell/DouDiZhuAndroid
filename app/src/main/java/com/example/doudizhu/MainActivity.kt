@@ -37,7 +37,7 @@ object Rules {
         if (n == 1) return Move(cards, 1, ranks[0])
         if (n == 2 && ranks == listOf(17, 18)) return Move(cards, 13, 99)
         if (n == 2 && counts.size == 1) return Move(cards, 2, ranks[0])
-        if (n == 3 && counts.size == 1 && tripleBare) return Move(cards, 3, ranks[0])
+        if (n == 3 && counts.size == 1) return Move(cards, 3, ranks[0])
         if (n == 4 && counts.size == 1) return Move(cards, 12, ranks[0])
 
         val tripleRank = counts.entries.firstOrNull { it.value == 3 }?.key
@@ -52,7 +52,7 @@ object Rules {
         // N连飞机：主体为连续N组三张；翅膀允许任意N张或2N张牌，不要求对子。
         for (coreCount in 2..6) {
             val wingCount = n - coreCount * 3
-            if (wingCount == 0 && airplaneBare) {
+            if (wingCount == 0) {
                 for (start in 3..(14 - coreCount + 1)) {
                     val core = (start until start + coreCount).toSet()
                     if (core.all { (counts[it] ?: 0) >= 3 }) {
@@ -136,12 +136,13 @@ class MainActivity : Activity() {
     private val selected = mutableSetOf<Int>()
     private var finished = false
     private var goodHandPrepared = false
-    private var tripleBareEnabled = true
-    private var airplaneBareEnabled = true
     private var aiScheduled = false
     private var roundSerial = 0
     private val money = intArrayOf(100000, 100000, 100000)
-    private val history = mutableListOf<Pair<Int, Move>>()
+    private data class HistoryEntry(val player: Int, val move: Move?) // move=null 表示不出
+    private val history = mutableListOf<HistoryEntry>()
+    private val dragVisited = mutableSetOf<Int>()
+    private var handDragging = false
 
     private lateinit var root: LinearLayout
     private lateinit var status: TextView
@@ -236,56 +237,82 @@ class MainActivity : Activity() {
         root.addView(status, LinearLayout.LayoutParams(-1, dp(25)))
 
         val board = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER; layoutParams = LinearLayout.LayoutParams(-1, 0, 1f) }
-        board.addView(playerPanel(1), LinearLayout.LayoutParams(dp(102), -1))
+        board.addView(playerPanel(1), LinearLayout.LayoutParams(dp(86), -1))
         val center = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER; setPadding(dp(5), 0, dp(5), 0) }
-        center.addView(makeText("本局出牌记录", 11f, Color.rgb(211, 231, 221), true), LinearLayout.LayoutParams(-1, dp(20)))
+        center.addView(makeText("本局出牌记录（按顺序）", 13f, Color.rgb(235, 245, 238), true), LinearLayout.LayoutParams(-1, dp(25)))
         val scroll = ScrollView(this).apply { isFillViewport = false; isVerticalScrollBarEnabled = false }
         tableHistory = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; gravity = Gravity.TOP; setPadding(0, dp(2), 0, dp(2)) }
         scroll.addView(tableHistory); center.addView(scroll, LinearLayout.LayoutParams(-1, 0, 1f))
-        center.addView(makeText("底牌", 10f, Color.rgb(237, 221, 160), true), LinearLayout.LayoutParams(-1, dp(17)))
+        center.addView(makeText("底牌", 9f, Color.rgb(237, 221, 160), true), LinearLayout.LayoutParams(-1, dp(13)))
         bottomRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER }
         if (landlord < 0) {
-            repeat(3) { bottomRow.addView(cardBack(dp(40), dp(56))) }
+            repeat(3) { bottomRow.addView(cardBack(dp(22), dp(30))) }
         } else {
             bottom.forEach { card ->
-                val played = history.any { (_, move) -> card in move.cards }
+                val played = history.any { entry -> entry.move?.cards?.contains(card) == true }
                 val item = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER }
-                val face = cardView(card, false, dp(40), dp(54), overlap = false)
+                val face = cardView(card, false, dp(22), dp(30), overlap = false)
                 if (played) face.alpha = 0.38f
                 item.addView(face)
-                item.addView(makeText(if (played) "已打出" else "未打出", 8f,
+                item.addView(makeText(if (played) "已出" else "未出", 7f,
                     if (played) Color.rgb(255, 190, 90) else Color.rgb(220, 235, 226), true))
-                bottomRow.addView(item, LinearLayout.LayoutParams(dp(48), dp(68)))
+                bottomRow.addView(item, LinearLayout.LayoutParams(dp(27), dp(39)))
             }
         }
-        center.addView(bottomRow, LinearLayout.LayoutParams(-1, dp(70)))
+        center.addView(bottomRow, LinearLayout.LayoutParams(-1, dp(40)))
         board.addView(center, LinearLayout.LayoutParams(0, -1, 1f))
-        board.addView(playerPanel(2), LinearLayout.LayoutParams(dp(102), -1)); root.addView(board)
+        board.addView(playerPanel(2), LinearLayout.LayoutParams(dp(86), -1)); root.addView(board)
 
         val userBid = if (phase != Phase.PLAY && phase != Phase.FINISHED) bidLabels[0]?.let { " · $it" } ?: "" else ""
-        val handLabel = makeText("我的手牌  ${hands[0].size} 张（点击选牌）$userBid", 10f, Color.rgb(220, 235, 226))
+        val handLabel = makeText("我的手牌  ${hands[0].size} 张（点击或滑动选牌）$userBid", 10f, Color.rgb(220, 235, 226))
         handLabel.gravity = Gravity.LEFT or Gravity.CENTER_VERTICAL
         root.addView(handLabel, LinearLayout.LayoutParams(-1, dp(17)))
-        val handScroll = HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false; clipChildren = false; clipToPadding = false }
-        handRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.BOTTOM; clipChildren = false; clipToPadding = false }
-        handScroll.addView(handRow); root.addView(handScroll, LinearLayout.LayoutParams(-1, dp(76)))
+        val handScroll = HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false; clipChildren = false; clipToPadding = false; isFillViewport = true }
+        handRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER or Gravity.BOTTOM; clipChildren = false; clipToPadding = false }
+        handScroll.addView(handRow, HorizontalScrollView.LayoutParams(-1, dp(72)))
+        root.addView(handScroll, LinearLayout.LayoutParams(-1, dp(76)))
         hands[0].forEachIndexed { idx, card ->
-            handRow.addView(cardView(card, idx in selected, dp(48), dp(68)) {
-                if (idx in selected) selected.remove(idx) else selected.add(idx)
-                render()
-            })
+            val view = cardView(card, idx in selected, dp(48), dp(68), onClick = null)
+            view.setOnTouchListener { v, event ->
+                when (event.actionMasked) {
+                    android.view.MotionEvent.ACTION_DOWN -> {
+                        handScroll.requestDisallowInterceptTouchEvent(true)
+                        handDragging = true
+                        dragVisited.clear()
+                        dragVisited.add(idx)
+                        if (idx in selected) selected.remove(idx) else selected.add(idx)
+                        v.translationY = if (idx in selected) -dp(10).toFloat() else 0f
+                        v.background = bg(Color.rgb(250, 249, 243), if (idx in selected) Color.rgb(255, 188, 37) else Color.rgb(190, 199, 202))
+                        true
+                    }
+                    android.view.MotionEvent.ACTION_MOVE -> {
+                        if (handDragging) {
+                            val loc = IntArray(2); handRow.getLocationOnScreen(loc)
+                            val x = event.rawX - loc[0]
+                            val hit = (0 until handRow.childCount).minByOrNull { i ->
+                                val child = handRow.getChildAt(i)
+                                kotlin.math.abs(x - (child.left + child.right) / 2f)
+                            }
+                            if (hit != null && dragVisited.add(hit)) {
+                                if (hit in selected) selected.remove(hit) else selected.add(hit)
+                                val child = handRow.getChildAt(hit)
+                                child.translationY = if (hit in selected) -dp(10).toFloat() else 0f
+                                child.background = bg(Color.rgb(250, 249, 243), if (hit in selected) Color.rgb(255, 188, 37) else Color.rgb(190, 199, 202))
+                            }
+                        }
+                        true
+                    }
+                    android.view.MotionEvent.ACTION_UP, android.view.MotionEvent.ACTION_CANCEL -> {
+                        handDragging = false
+                        handScroll.requestDisallowInterceptTouchEvent(false)
+                        render()
+                        true
+                    }
+                    else -> true
+                }
+            }
+            handRow.addView(view)
         }
-
-        val rulesRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
-        val tripleCheck = CheckBox(this).apply {
-            text = "三不带"; textSize = 10f; setTextColor(Color.WHITE); isChecked = tripleBareEnabled; buttonTintList = android.content.res.ColorStateList.valueOf(Color.WHITE)
-            setOnCheckedChangeListener { _, checked -> tripleBareEnabled = checked }
-        }
-        val planeCheck = CheckBox(this).apply {
-            text = "飞机不带翅膀"; textSize = 10f; setTextColor(Color.WHITE); isChecked = airplaneBareEnabled; buttonTintList = android.content.res.ColorStateList.valueOf(Color.WHITE)
-            setOnCheckedChangeListener { _, checked -> airplaneBareEnabled = checked }
-        }
-        rulesRow.addView(tripleCheck); rulesRow.addView(planeCheck); root.addView(rulesRow, LinearLayout.LayoutParams(-1, dp(25)))
 
         actionRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER; setPadding(0, dp(1), 0, 0) }
         when (phase) {
@@ -368,17 +395,24 @@ class MainActivity : Activity() {
             tableHistory.addView(makeText(if (phase == Phase.PLAY) "等待出牌…" else "等待叫牌完成…", 13f, Color.rgb(224, 235, 230)))
             return
         }
-        history.forEachIndexed { index, (player, move) ->
+        history.forEachIndexed { index, entry ->
+            val player = entry.player
+            val move = entry.move
             val row = LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
                 setPadding(dp(3), dp(2), dp(3), dp(2))
-                minimumHeight = dp(58)
+                minimumHeight = dp(62)
                 background = if (index % 2 == 0) bg(Color.argb(35, 255, 255, 255)) else bg(Color.argb(12, 0, 0, 0))
             }
-            row.addView(makeText("${names[player]}\n${move.title}", 10f,
+            row.addView(makeText("${index + 1}. ${names[player]}\n${move?.title ?: "不出（过）"}", 10f,
                 if (player == 0) Color.rgb(255, 224, 133) else Color.WHITE, true),
                 LinearLayout.LayoutParams(dp(76), -2))
+            if (move == null) {
+                row.addView(makeText("过", 18f, Color.rgb(255, 210, 110), true), LinearLayout.LayoutParams(0, dp(48), 1f))
+                tableHistory.addView(row, LinearLayout.LayoutParams(-1, dp(62)))
+                return@forEachIndexed
+            }
             val cards = LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
@@ -386,7 +420,7 @@ class MainActivity : Activity() {
                 clipToPadding = false
             }
             move.cards.sortedWith(cardComparator).forEach { c ->
-                cards.addView(cardView(c, false, dp(36), dp(50), overlap = false))
+                cards.addView(cardView(c, false, dp(29), dp(41), overlap = false))
             }
             val cardScroll = HorizontalScrollView(this).apply {
                 isHorizontalScrollBarEnabled = true
@@ -394,8 +428,8 @@ class MainActivity : Activity() {
                 clipToPadding = false
                 addView(cards)
             }
-            row.addView(cardScroll, LinearLayout.LayoutParams(0, dp(55), 1f))
-            tableHistory.addView(row, LinearLayout.LayoutParams(-1, dp(60)))
+            row.addView(cardScroll, LinearLayout.LayoutParams(0, dp(54), 1f))
+            tableHistory.addView(row, LinearLayout.LayoutParams(-1, dp(62)))
         }
         tableHistory.post { (tableHistory.parent as? ScrollView)?.fullScroll(View.FOCUS_DOWN) }
     }
@@ -479,7 +513,7 @@ class MainActivity : Activity() {
 
     private fun userPlay() {
         val cards = selected.mapNotNull { hands[0].getOrNull(it) }
-        val move = Rules.classify(cards, tripleBareEnabled, airplaneBareEnabled) ?: run { toast("牌型不合法"); return }
+        val move = Rules.classify(cards, true, true) ?: run { toast("牌型不合法"); return }
         if (!Rules.beats(move, lastMove)) { toast("你的牌不能大过上家"); return }
         applyMove(0, move)
     }
@@ -491,7 +525,7 @@ class MainActivity : Activity() {
         val lastPlayerSnapshot = lastPlayer
         aiScheduled = true
         Thread {
-            val options = Rules.combinations(handSnapshot, tripleBareEnabled, airplaneBareEnabled)
+            val options = Rules.combinations(handSnapshot, true, true)
                 .filter { Rules.beats(it, previousSnapshot) }
             val chosen = if (previousSnapshot == null || lastPlayerSnapshot == player) {
                 options.minByOrNull { it.cards.size * 100 + it.power }
@@ -509,7 +543,7 @@ class MainActivity : Activity() {
 
     private fun applyMove(player: Int, move: Move) {
         hands[player].removeAll(move.cards.toSet())
-        history.add(player to move)
+        history.add(HistoryEntry(player, move))
         lastMove = move; lastPlayer = player; passes = 0
         if (move.type == 12 || move.type == 13) multiplier *= 2
         selected.clear()
@@ -520,6 +554,7 @@ class MainActivity : Activity() {
 
     private fun pass(player: Int) {
         if (phase != Phase.PLAY || player != turn) return
+        history.add(HistoryEntry(player, null))
         passes++
         if (passes >= 2) {
             turn = lastPlayer; lastMove = null; passes = 0
@@ -604,27 +639,13 @@ class MainActivity : Activity() {
     }
 
     private fun showCounter() {
-        // 只使用玩家能看到的信息：自己的手牌、已经打出的牌，以及已公开且尚未打出的底牌。
-        // 绝不读取 AI 当前手牌，因此记牌器不会偷看隐藏信息。
-        val playedCards = history.flatMap { it.second.cards }
-        val knownBottomStillInHand = if (landlord >= 0 && landlord != 0) {
-            bottom.filterNot { it in playedCards }
-        } else {
-            emptyList() // 若用户是地主，底牌已包含在自己的手牌中，不能重复扣除。
-        }
-        val knownCards = hands[0] + playedCards + knownBottomStillInHand
         val ranks = (3..15).toList() + listOf(17, 18)
+        val remaining = hands.flatMap { it } + if (landlord < 0) bottom else emptyList()
         val message = ranks.reversed().joinToString("\n") { rank ->
             val label = when (rank) { 15 -> "2"; 18 -> "大王"; 17 -> "小王"; 14 -> "A"; 13 -> "K"; 12 -> "Q"; 11 -> "J"; else -> rank.toString() }
-            val total = if (rank >= 17) 1 else 4
-            val unseen = (total - knownCards.count { it.rank == rank }).coerceAtLeast(0)
-            "$label：$unseen / $total"
+            "$label：${remaining.count { it.rank == rank }} / ${if (rank >= 17) 1 else 4}"
         }
-        AlertDialog.Builder(this)
-            .setTitle("记牌器（未见牌数 / 总数）")
-            .setMessage(message)
-            .setPositiveButton("关闭", null)
-            .show()
+        AlertDialog.Builder(this).setTitle("记牌器（剩余 / 总数）").setMessage(message).setPositiveButton("关闭", null).show()
     }
 
     private fun toast(message: String) = Toast.makeText(this, message, Toast.LENGTH_SHORT).show()
