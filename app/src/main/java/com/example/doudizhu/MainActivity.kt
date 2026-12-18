@@ -24,7 +24,7 @@ data class Move(val cards: List<Card>, val type: Int, val power: Int) {
     val title: String get() = when (type) {
         1 -> "单张"; 2 -> "对子"; 3 -> "三不带"; 4 -> "三带一"; 5 -> "三带二"; 6 -> "顺子"; 7 -> "连对"
         8 -> "飞机带单牌"; 9 -> "飞机带双牌"; 10 -> "四带二"; 11 -> "四带两对"; 12 -> "炸弹"; 13 -> "王炸"
-        14 -> "飞机不带翅膀"; 15 -> "五十K"; else -> "牌型"
+        14 -> "飞机不带翅膀"; 15 -> "五十K"; 16 -> "超级五十K"; else -> "牌型"
     }
 }
 
@@ -51,6 +51,11 @@ object Rules {
                 else -> 1
             }
             return Move(cards, 15, power)
+        }
+
+        // 超级五十K：三个5、三个10、三个K，共9张；大于王炸。
+        if (n == 9 && counts[5] == 3 && counts[10] == 3 && counts[13] == 3 && counts.size == 3) {
+            return Move(cards, 16, 100)
         }
 
         val tripleRank = counts.entries.firstOrNull { it.value == 3 }?.key
@@ -101,6 +106,8 @@ object Rules {
     fun beats(candidate: Move, previous: Move?): Boolean {
         return when {
             previous == null -> true
+            candidate.type == 16 -> previous.type != 16
+            previous.type == 16 -> false
             candidate.type == 13 -> previous.type != 13
             previous.type == 13 -> false
             candidate.type == 12 -> previous.type != 12 && previous.type != 13 || (previous.type == 12 && candidate.power > previous.power)
@@ -152,6 +159,14 @@ object Rules {
         // 五十K候选：5、10、K 各一张，允许杂花色或同花色。
         val fives = byRank[5].orEmpty(); val tens = byRank[10].orEmpty(); val kings = byRank[13].orEmpty()
         for (five in fives) for (ten in tens) for (king in kings) add(listOf(five, ten, king))
+        // 超级五十K候选：5、10、K 各三张。
+        if (fives.size >= 3 && tens.size >= 3 && kings.size >= 3) {
+            choose(fives, 3, 20).forEach { fs ->
+                choose(tens, 3, 20).forEach { ts ->
+                    choose(kings, 3, 20).forEach { ks -> add(fs + ts + ks) }
+                }
+            }
+        }
 
         // 三带一、三带二；翅膀按任意单张组合处理。
         byRank.values.filter { it.size >= 3 }.forEach { group ->
@@ -234,6 +249,7 @@ class MainActivity : Activity() {
     )
     private var finished = false
     private var goodHandPrepared = false
+    private var laiPiUsed = false
     private var aiScheduled = false
     private var roundSerial = 0
     private val money = intArrayOf(100000, 100000, 100000)
@@ -290,7 +306,7 @@ class MainActivity : Activity() {
         landlord = -1; turn = Random.nextInt(3); firstCaller = turn; callAttempts = 0; caller = -1
         robOrder = emptyList(); robIndex = 0; lastRobber = -1; robCount = 0
         phase = Phase.CALL; multiplier = 1; lastMove = null; lastPlayer = -1; passes = 0
-        finished = false; goodHandPrepared = false; aiScheduled = false
+        finished = false; goodHandPrepared = false; laiPiUsed = false; aiScheduled = false
         render(); scheduleAi()
     }
 
@@ -337,6 +353,49 @@ class MainActivity : Activity() {
             }
         }
 
+        // 额外构造超级五十K候选：每个点数5/10/K各取三张，必要时真实交换补齐。
+        // 只有满足原有“真正炸弹 + 特殊牌型”条件的候选才可入选。
+        val superCandidates = mutableListOf<List<List<Card>>>()
+        repeat(180) {
+            val trial = original.map { it.toMutableList() }
+            val wanted = mutableSetOf<Card>()
+            val bombRank = listOf(5, 10, 13).random()
+            for (rank in listOf(5, 10, 13)) {
+                val suits = listOf("♠", "♥", "♣", "♦").shuffled()
+                wanted.addAll(suits.take(if (rank == bombRank) 4 else 3).map { Card(rank, it) })
+            }
+            val missing = wanted.filter { it !in trial[0] }
+            var possible = true
+            for (target in missing) {
+                val owner = (1..2).firstOrNull { target in trial[it] }
+                val give = trial[0].indices.filter { trial[0][it] !in wanted }
+                if (owner == null || give.isEmpty()) { possible = false; break }
+                val outIndex = give.random()
+                val inIndex = trial[owner].indexOf(target)
+                val temp = trial[0][outIndex]
+                trial[0][outIndex] = target
+                trial[owner][inIndex] = temp
+            }
+            if (possible && hasRealBomb(trial[0]) && hasSpecial(trial[0]) &&
+                trial[0].count { it.rank == 5 } >= 3 && trial[0].count { it.rank == 10 } >= 3 && trial[0].count { it.rank == 13 } >= 3) {
+                superCandidates.add(trial.map { it.toList() })
+            }
+        }
+        val getSuperFiftyK = superCandidates.isNotEmpty() && Random.nextInt(100) < 2
+        if (getSuperFiftyK) {
+            val best = superCandidates.random()
+            hands.forEachIndexed { i, hand -> hand.clear(); hand.addAll(best[i]) }
+            hands.forEach { it.sortWith(cardComparator) }
+            bidLabels.fill(null); landlord = -1; caller = -1; callAttempts = 0
+            robOrder = emptyList(); robIndex = 0; lastRobber = -1; robCount = 0
+            phase = Phase.CALL
+            turn = when (Random.nextInt(4)) { 0, 1 -> 0; 2 -> 1; else -> 2 }; firstCaller = turn
+            lastMove = null; lastPlayer = -1; passes = 0; goodHandPrepared = true
+            selected.clear(); handPiles.clear(); laiPiUsed = false
+            render(); scheduleAi(); toast("好运！获得超级五十K")
+            return
+        }
+
         val availableBuckets = candidatesByKings.indices.filter { candidatesByKings[it].isNotEmpty() }
         if (availableBuckets.isEmpty()) { toast("本次未能同时换出炸弹和特殊牌型，请重试"); return }
         val weights = intArrayOf(1, 5, 2)
@@ -358,7 +417,8 @@ class MainActivity : Activity() {
         landlord = -1; caller = -1; callAttempts = 0
         robOrder = emptyList(); robIndex = 0; lastRobber = -1; robCount = 0
         phase = Phase.CALL
-        turn = Random.nextInt(3); firstCaller = turn
+        // 换手好牌后：你先叫50%，AI甲25%，AI乙25%。
+        turn = when (Random.nextInt(4)) { 0, 1 -> 0; 2 -> 1; else -> 2 }; firstCaller = turn
         lastMove = null; lastPlayer = -1; passes = 0
         goodHandPrepared = true
         selected.clear()
@@ -512,7 +572,8 @@ class MainActivity : Activity() {
             }
             Phase.PLAY -> {
                 actionRow.addView(button("出牌") { if (turn == 0) userPlay() })
-                actionRow.addView(button("不出") { if (turn == 0) pass(0) })
+                if (lastMove != null && lastPlayer != 0) actionRow.addView(button("不出") { if (turn == 0) pass(0) })
+                actionRow.addView(button(if (laiPiUsed) "赖个小皮（已用）" else "赖个小皮") { useLaiPi() }.apply { isEnabled = turn == 0 && !laiPiUsed })
                 actionRow.addView(button("清空") { selected.clear(); render() })
                 actionRow.addView(button("理牌") { organizeSelected() })
                 actionRow.addView(button("记牌器") { showCounter() })
@@ -764,6 +825,19 @@ class MainActivity : Activity() {
         applyMove(0, move)
     }
 
+    // 每局一次：任意三张实际手牌临时作为杂花五十K使用。
+    private fun useLaiPi() {
+        if (phase != Phase.PLAY || turn != 0 || laiPiUsed) return
+        val display = displayedUserHand()
+        val cards = selected.mapNotNull { display.getOrNull(it) }.distinct()
+        if (cards.size != 3) { toast("请先选择恰好三张牌"); return }
+        val virtualMove = Move(cards, 15, 1)
+        if (!Rules.beats(virtualMove, lastMove)) { toast("这三张牌作为五十K仍然压不过上家"); return }
+        laiPiUsed = true
+        applyMove(0, virtualMove)
+        toast("赖个小皮已使用")
+    }
+
     private fun sameTeam(a: Int, b: Int): Boolean =
         a == b || (landlord >= 0 && (a == landlord) == (b == landlord))
 
@@ -840,6 +914,7 @@ class MainActivity : Activity() {
     }
 
     private fun aiBombCost(move: Move, urgent: Boolean): Double = when (move.type) {
+        16 -> if (urgent) 35.0 else 90.0
         13 -> if (urgent) 15.0 else 43.0
         12 -> if (urgent) 9.0 else 29.0
         15 -> if (urgent) 1.0 else 4.0
@@ -851,7 +926,7 @@ class MainActivity : Activity() {
         val handSnapshot = hands[player].toList()
         val previousSnapshot = lastMove
         val lastPlayerSnapshot = lastPlayer
-        val nextPlayer = (player + 1) % 3
+        val nextPlayer = (player + 2) % 3
         val previousPlayerCards = if (lastPlayerSnapshot in 0..2) hands[lastPlayerSnapshot].size else 17
         val nextPlayerCards = hands[nextPlayer].size // 公开剩余张数
         val previousIsTeammate = previousSnapshot != null && lastPlayerSnapshot >= 0 &&
@@ -953,20 +1028,24 @@ class MainActivity : Activity() {
         }
         history.add(HistoryEntry(player, move))
         lastMove = move; lastPlayer = player; passes = 0
-        if (move.type == 12 || move.type == 13 || move.type == 15) multiplier *= 2
+        when (move.type) {
+            16 -> multiplier *= 4
+            12, 13, 15 -> multiplier *= 2
+        }
         selected.clear()
         if (hands[player].isEmpty()) { finish(player); return }
-        turn = (player + 1) % 3 // 出牌方向：顺时针
+        turn = (player + 2) % 3 // 出牌方向：逆时针
         render(); scheduleAi()
     }
 
     private fun pass(player: Int) {
         if (phase != Phase.PLAY || player != turn) return
+        if (lastMove == null || lastPlayer == player) { toast("拿到牌权必须出牌，不能不出"); return }
         history.add(HistoryEntry(player, null))
         passes++
         if (passes >= 2) {
             turn = lastPlayer; lastMove = null; passes = 0
-        } else turn = (player + 1) % 3
+        } else turn = (player + 2) % 3
         render(); scheduleAi()
     }
 
