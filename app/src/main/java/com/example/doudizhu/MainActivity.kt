@@ -234,7 +234,7 @@ class MainActivity : Activity() {
     private var robCount = 0
     private val bidLabels = arrayOfNulls<String>(3)
     private var multiplier = 1
-    private val baseScore = 10
+    private val baseScore = 100
     private var lastMove: Move? = null
     private var lastPlayer = -1
     private var passes = 0
@@ -272,6 +272,7 @@ class MainActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
+        title = "超级五十K"
         @Suppress("DEPRECATION")
         window.decorView.systemUiVisibility = (View.SYSTEM_UI_FLAG_FULLSCREEN
             or View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
@@ -356,7 +357,7 @@ class MainActivity : Activity() {
         // 额外构造超级五十K候选：每个点数5/10/K各取三张，必要时真实交换补齐。
         // 只有满足原有“真正炸弹 + 特殊牌型”条件的候选才可入选。
         val superCandidates = mutableListOf<List<List<Card>>>()
-        repeat(180) {
+        repeat(1600) {
             val trial = original.map { it.toMutableList() }
             val wanted = mutableSetOf<Card>()
             val bombRank = listOf(5, 10, 13).random()
@@ -381,7 +382,7 @@ class MainActivity : Activity() {
                 superCandidates.add(trial.map { it.toList() })
             }
         }
-        val getSuperFiftyK = superCandidates.isNotEmpty() && Random.nextInt(100) < 2
+        val getSuperFiftyK = superCandidates.isNotEmpty() && Random.nextInt(100) < 10
         if (getSuperFiftyK) {
             val best = superCandidates.random()
             hands.forEachIndexed { i, hand -> hand.clear(); hand.addAll(best[i]) }
@@ -501,7 +502,7 @@ class MainActivity : Activity() {
         }
         setContentView(root)
         val header = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
-        header.addView(makeText("单机斗地主", 18f, Color.WHITE, true), LinearLayout.LayoutParams(0, dp(30), 1f))
+        header.addView(makeText("超级五十K", 18f, Color.WHITE, true), LinearLayout.LayoutParams(0, dp(30), 1f))
         moneyText = makeText("资金  你：${money[0]}   AI甲：${money[1]}   AI乙：${money[2]}", 10f, Color.rgb(235, 224, 166))
         header.addView(moneyText); root.addView(header)
 
@@ -745,7 +746,7 @@ class MainActivity : Activity() {
         bidLabels[player] = if (yes) "叫地主" else "不叫"
         if (yes) {
             caller = player
-            robOrder = listOf((player + 1) % 3, (player + 2) % 3)
+            robOrder = listOf((player + 2) % 3, (player + 1) % 3)
             robIndex = 0; lastRobber = -1; robCount = 0
             phase = Phase.ROB; turn = robOrder[0]
         } else {
@@ -756,7 +757,7 @@ class MainActivity : Activity() {
                 window.decorView.postDelayed({ if (currentRound == roundSerial && !isFinishing) newRound() }, 900)
                 return
             }
-            turn = (player + 1) % 3
+            turn = (player + 2) % 3
         }
         render(); scheduleAi()
     }
@@ -914,11 +915,27 @@ class MainActivity : Activity() {
     }
 
     private fun aiBombCost(move: Move, urgent: Boolean): Double = when (move.type) {
-        16 -> if (urgent) 35.0 else 90.0
-        13 -> if (urgent) 15.0 else 43.0
-        12 -> if (urgent) 9.0 else 29.0
-        15 -> if (urgent) 1.0 else 4.0
+        // 仍然珍惜大炸弹，但不再把“保留炸弹”看得高于争取收益。
+        16 -> if (urgent) 28.0 else 62.0
+        13 -> if (urgent) 12.0 else 31.0
+        12 -> if (urgent) 7.0 else 19.0
+        15 -> if (urgent) 0.8 else 2.5
         else -> 0.0
+    }
+
+    // 炸弹不仅用于保命，也能主动提高本局倍数。只在压制对手时计入收益，避免炸队友。
+    private fun aiMultiplierReward(move: Move, urgent: Boolean, canFinish: Boolean): Double {
+        val base = when (move.type) {
+            16 -> 38.0   // 超级五十K：×4
+            13 -> 21.0   // 王炸：×2
+            12 -> 14.0   // 四张炸弹：×2
+            15 -> 11.0   // 五十K：×2
+            else -> 0.0
+        }
+        if (base == 0.0) return 0.0
+        val urgencyFactor = if (urgent || canFinish) 1.45 else 1.0
+        val highMultiplierCaution = if (multiplier >= 8) 0.72 else 1.0
+        return base * urgencyFactor * highMultiplierCaution
     }
 
     private fun aiPlay() {
@@ -997,7 +1014,9 @@ class MainActivity : Activity() {
                     val cutsOffTeammate = if (previousIsTeammate) 10.0 else 0.0
                     val letsTeammateRespond = if (nextIsTeammate && !urgent) 7.0 else 0.0
                     val bombPenalty = aiBombCost(move, urgent || canFinish)
-                    val value = remaining + split + risk + highCardCost + bombPenalty +
+                    val multiplierReward = if (previousIsTeammate) 0.0
+                        else aiMultiplierReward(move, urgent, canFinish)
+                    val value = remaining + split + risk + highCardCost + bombPenalty - multiplierReward +
                         takesControl + blocksThreat + cutsOffTeammate + letsTeammateRespond
                     move to value
                 }
