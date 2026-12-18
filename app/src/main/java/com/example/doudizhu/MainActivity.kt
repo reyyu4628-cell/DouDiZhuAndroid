@@ -24,7 +24,7 @@ data class Move(val cards: List<Card>, val type: Int, val power: Int) {
     val title: String get() = when (type) {
         1 -> "单张"; 2 -> "对子"; 3 -> "三不带"; 4 -> "三带一"; 5 -> "三带二"; 6 -> "顺子"; 7 -> "连对"
         8 -> "飞机带单牌"; 9 -> "飞机带双牌"; 10 -> "四带二"; 11 -> "四带两对"; 12 -> "炸弹"; 13 -> "王炸"
-        14 -> "飞机不带翅膀"; 15 -> "五十K"; 16 -> "超级五十K"; else -> "牌型"
+        14 -> "飞机不带翅膀"; 15 -> "五十K"; 16 -> "超级五十K"; 17 -> "赖个小皮"; else -> "牌型"
     }
 }
 
@@ -110,6 +110,9 @@ object Rules {
             previous.type == 16 -> false
             candidate.type == 13 -> previous.type != 13
             previous.type == 13 -> false
+            candidate.type == 17 -> previous.type !in listOf(12, 13, 16, 17) ||
+                (previous.type == 17 && candidate.power > previous.power)
+            previous.type == 17 -> false
             candidate.type == 12 -> previous.type != 12 && previous.type != 13 || (previous.type == 12 && candidate.power > previous.power)
             previous.type == 12 -> false
             candidate.type == 15 -> previous.type != 12 && previous.type != 13 && (previous.type != 15 || candidate.power > previous.power)
@@ -238,7 +241,7 @@ class MainActivity : Activity() {
     private var lastMove: Move? = null
     private var lastPlayer = -1
     private var passes = 0
-    private val selected = mutableSetOf<Int>()
+    private val selected = mutableSetOf<Card>()
     private data class HandPile(val id: Int, val cards: MutableList<Card>)
     private val handPiles = mutableListOf<HandPile>()
     private var nextPileId = 1
@@ -314,7 +317,7 @@ class MainActivity : Activity() {
     private val cardComparator = compareByDescending<Card> { it.rank }.thenBy { it.suit }
 
     private fun newRoundWithBomb() {
-        if ((phase != Phase.CALL && phase != Phase.ROB) || turn != 0 || goodHandPrepared) return
+        if ((phase != Phase.CALL && phase != Phase.ROB) || turn != 0) return
 
         // 在真实牌之间随机交换，搜索同时满足“真实炸弹 + 特殊牌型”的手牌，优先增加王的数量。
         fun hasRealBomb(hand: List<Card>): Boolean = hand.groupingBy { it.rank }.eachCount().values.any { it == 4 } ||
@@ -435,9 +438,9 @@ class MainActivity : Activity() {
     private fun pileFor(card: Card): HandPile? = handPiles.firstOrNull { card in it.cards }
 
     private fun organizeSelected() {
-        if (phase != Phase.PLAY || turn != 0) return
+        if (phase == Phase.FINISHED) return
         val display = displayedUserHand()
-        val cards = selected.mapNotNull { display.getOrNull(it) }.distinct()
+        val cards = selected.filter { it in display }.distinct()
         if (cards.isEmpty()) {
             toast("请先提起要理牌的手牌")
             return
@@ -467,21 +470,16 @@ class MainActivity : Activity() {
     private fun toggleHandCardSelection(card: Card, display: List<Card>) {
         val pile = pileFor(card)
         if (pile == null) {
-            val index = display.indexOf(card)
-            if (index >= 0) {
-                if (index in selected) selected.remove(index) else selected.add(index)
-            }
+            if (card in selected) selected.remove(card) else selected.add(card)
             return
         }
-        val pileIndices = pile.cards.map { display.indexOf(it) }.filter { it >= 0 }
-        val allLifted = pileIndices.isNotEmpty() && pileIndices.all { it in selected }
-        if (allLifted) {
-            // 整摞已提起时，再点其中一张只放下这一张，方便拆出部分牌。
-            val tappedIndex = display.indexOf(card)
-            selected.remove(tappedIndex)
+        val pileHasLiftedCards = pile.cards.any { it in selected }
+        if (!pileHasLiftedCards) {
+            // 首次点击牌堆：整摞提起。
+            selected.addAll(pile.cards)
         } else {
-            // 点到牌堆中的任意一张，整摞一起提起。
-            selected.addAll(pileIndices)
+            // 牌堆已经提起或部分放下：逐张切换，允许连续放下多张。
+            if (card in selected) selected.remove(card) else selected.add(card)
         }
     }
 
@@ -523,23 +521,23 @@ class MainActivity : Activity() {
         val scroll = ScrollView(this).apply { isFillViewport = false; isVerticalScrollBarEnabled = false }
         tableHistory = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; gravity = Gravity.TOP; setPadding(0, dp(2), 0, dp(2)) }
         scroll.addView(tableHistory); center.addView(scroll, LinearLayout.LayoutParams(-1, 0, 1f))
-        center.addView(makeText("底牌", 9f, Color.rgb(237, 221, 160), true), LinearLayout.LayoutParams(-1, dp(13)))
+        center.addView(makeText("底牌", 10f, Color.rgb(237, 221, 160), true), LinearLayout.LayoutParams(-1, dp(13)))
         bottomRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER }
         if (landlord < 0) {
-            repeat(3) { bottomRow.addView(cardBack(dp(22), dp(30))) }
+            repeat(3) { bottomRow.addView(cardBack(dp(34), dp(48))) }
         } else {
             bottom.forEach { card ->
                 val played = history.any { entry -> entry.move?.cards?.contains(card) == true }
                 val item = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER }
-                val face = cardView(card, false, dp(22), dp(30), overlap = false)
+                val face = cardView(card, false, dp(34), dp(48), overlap = false)
                 if (played) face.alpha = 0.38f
                 item.addView(face)
                 item.addView(makeText(if (played) "已出" else "未出", 7f,
                     if (played) Color.rgb(255, 190, 90) else Color.rgb(220, 235, 226), true))
-                bottomRow.addView(item, LinearLayout.LayoutParams(dp(27), dp(39)))
+                bottomRow.addView(item, LinearLayout.LayoutParams(dp(38), dp(55)))
             }
         }
-        center.addView(bottomRow, LinearLayout.LayoutParams(-1, dp(40)))
+        center.addView(bottomRow, LinearLayout.LayoutParams(-1, dp(56)))
         board.addView(center, LinearLayout.LayoutParams(0, -1, 1f))
         board.addView(playerPanel(2), LinearLayout.LayoutParams(dp(86), -1)); root.addView(board)
 
@@ -558,12 +556,12 @@ class MainActivity : Activity() {
             Phase.CALL -> {
                 actionRow.addView(button("叫地主") { if (turn == 0) resolveCall(0, true) })
                 actionRow.addView(button("不叫") { if (turn == 0) resolveCall(0, false) })
-                actionRow.addView(button("换手好牌") { if (turn == 0 && caller < 0 && !goodHandPrepared) newRoundWithBomb() })
+                actionRow.addView(button("换手好牌") { if (turn == 0) newRoundWithBomb() })
             }
             Phase.ROB -> {
                 actionRow.addView(button("抢地主") { if (turn == 0) resolveRob(0, true) })
                 actionRow.addView(button("不抢") { if (turn == 0) resolveRob(0, false) })
-                if (!goodHandPrepared) actionRow.addView(button("换手好牌") { if (turn == 0) newRoundWithBomb() })
+                actionRow.addView(button("换手好牌") { if (turn == 0) newRoundWithBomb() })
             }
             Phase.CONFIRM -> {
                 if (caller == 0) {
@@ -574,13 +572,13 @@ class MainActivity : Activity() {
             Phase.PLAY -> {
                 actionRow.addView(button("出牌") { if (turn == 0) userPlay() })
                 if (lastMove != null && lastPlayer != 0) actionRow.addView(button("不出") { if (turn == 0) pass(0) })
-                actionRow.addView(button(if (laiPiUsed) "赖个小皮（已用）" else "赖个小皮") { useLaiPi() }.apply { isEnabled = turn == 0 && !laiPiUsed })
+                if (!laiPiUsed) actionRow.addView(button("赖个小皮") { useLaiPi() }.apply { isEnabled = turn == 0 })
                 actionRow.addView(button("清空") { selected.clear(); render() })
-                actionRow.addView(button("理牌") { organizeSelected() })
                 actionRow.addView(button("记牌器") { showCounter() })
             }
             Phase.FINISHED -> actionRow.addView(button("重新开局") { newRound() })
         }
+        if (phase != Phase.FINISHED) actionRow.addView(button("理牌") { organizeSelected() })
         if (phase != Phase.FINISHED) actionRow.addView(button("重开") { newRound() })
         root.addView(actionRow)
         renderHistory()
@@ -599,7 +597,7 @@ class MainActivity : Activity() {
         displayHand.forEachIndexed { idx, card ->
             val pile = pileFor(card)
             val pileColor = pile?.let { pileColors[(it.id - 1) % pileColors.size] }
-            val view = cardView(card, idx in selected, dp(48), dp(68), onClick = null, pileColor = pileColor)
+            val view = cardView(card, card in selected, dp(48), dp(68), onClick = null, pileColor = pileColor)
             view.setOnTouchListener { _, event ->
                 when (event.actionMasked) {
                     android.view.MotionEvent.ACTION_DOWN -> {
@@ -644,9 +642,9 @@ class MainActivity : Activity() {
             val card = displayHand.getOrNull(i) ?: continue
             val pile = pileFor(card)
             val pileColor = pile?.let { pileColors[(it.id - 1) % pileColors.size] }
-            child.translationY = if (i in selected) -dp(10).toFloat() else 0f
+            child.translationY = if (card in selected) -dp(10).toFloat() else 0f
             child.background = bg(Color.rgb(250, 249, 243),
-                if (i in selected) Color.rgb(255, 188, 37) else pileColor ?: Color.rgb(190, 199, 202))
+                if (card in selected) Color.rgb(255, 188, 37) else pileColor ?: Color.rgb(190, 199, 202))
         }
     }
 
@@ -790,7 +788,7 @@ class MainActivity : Activity() {
         hands[landlord].sortWith(cardComparator)
         phase = Phase.PLAY
         turn = landlord
-        selected.clear(); bidLabels.fill(null)
+        bidLabels.fill(null)
         render(); scheduleAi()
     }
 
@@ -820,7 +818,7 @@ class MainActivity : Activity() {
 
     private fun userPlay() {
         val display = displayedUserHand()
-        val cards = selected.mapNotNull { display.getOrNull(it) }
+        val cards = selected.filter { it in display }
         val move = Rules.classify(cards, true, true) ?: run { toast("牌型不合法"); return }
         if (!Rules.beats(move, lastMove)) { toast("你的牌不能大过上家"); return }
         applyMove(0, move)
@@ -830,9 +828,9 @@ class MainActivity : Activity() {
     private fun useLaiPi() {
         if (phase != Phase.PLAY || turn != 0 || laiPiUsed) return
         val display = displayedUserHand()
-        val cards = selected.mapNotNull { display.getOrNull(it) }.distinct()
+        val cards = selected.filter { it in display }.distinct()
         if (cards.size != 3) { toast("请先选择恰好三张牌"); return }
-        val virtualMove = Move(cards, 15, 1)
+        val virtualMove = Move(cards, 17, 1)
         if (!Rules.beats(virtualMove, lastMove)) { toast("这三张牌作为五十K仍然压不过上家"); return }
         laiPiUsed = true
         applyMove(0, virtualMove)
@@ -1049,9 +1047,9 @@ class MainActivity : Activity() {
         lastMove = move; lastPlayer = player; passes = 0
         when (move.type) {
             16 -> multiplier *= 4
-            12, 13, 15 -> multiplier *= 2
+            12, 13, 15, 17 -> multiplier *= 2
         }
-        selected.clear()
+        if (player == 0) selected.clear()
         if (hands[player].isEmpty()) { finish(player); return }
         turn = (player + 2) % 3 // 出牌方向：逆时针
         render(); scheduleAi()
