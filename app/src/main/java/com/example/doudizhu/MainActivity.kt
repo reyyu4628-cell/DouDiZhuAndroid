@@ -2,6 +2,9 @@ package com.example.doudizhu
 
 import android.app.Activity
 import android.app.AlertDialog
+import android.animation.AnimatorSet
+import android.animation.ObjectAnimator
+import android.view.animation.DecelerateInterpolator
 import android.content.pm.ActivityInfo
 import android.graphics.Color
 import android.graphics.Typeface
@@ -9,6 +12,7 @@ import android.graphics.drawable.GradientDrawable
 import android.os.Bundle
 import android.view.Gravity
 import android.view.View
+import android.view.ViewGroup
 import android.widget.*
 import kotlin.random.Random
 
@@ -237,6 +241,9 @@ class MainActivity : Activity() {
     private var robCount = 0
     private val bidLabels = arrayOfNulls<String>(3)
     private var multiplier = 1
+    private var bottomMultiplierApplied = false
+    private val multiplierEvents = mutableListOf<String>()
+    private var roundFinishing = false
     private val baseScore = 100
     private var lastMove: Move? = null
     private var lastPlayer = -1
@@ -309,7 +316,7 @@ class MainActivity : Activity() {
         hands.forEach { it.sortWith(cardComparator) }
         landlord = -1; turn = Random.nextInt(3); firstCaller = turn; callAttempts = 0; caller = -1
         robOrder = emptyList(); robIndex = 0; lastRobber = -1; robCount = 0
-        phase = Phase.CALL; multiplier = 1; lastMove = null; lastPlayer = -1; passes = 0
+        phase = Phase.CALL; multiplier = 1; bottomMultiplierApplied = false; multiplierEvents.clear(); roundFinishing = false; lastMove = null; lastPlayer = -1; passes = 0
         finished = false; goodHandPrepared = false; laiPiUsed = false; aiScheduled = false
         render(); scheduleAi()
     }
@@ -537,6 +544,10 @@ class MainActivity : Activity() {
                 bottomRow.addView(item, LinearLayout.LayoutParams(dp(38), dp(55)))
             }
         }
+        if (landlord >= 0) {
+            val bottomEvents = multiplierEvents.filter { it.startsWith("底牌：") }
+            if (bottomEvents.isNotEmpty()) bottomRow.addView(makeText(bottomEvents.joinToString("\n"), 8f, Color.rgb(255, 220, 130), true), LinearLayout.LayoutParams(0, -1, 1f))
+        }
         center.addView(bottomRow, LinearLayout.LayoutParams(-1, dp(56)))
         board.addView(center, LinearLayout.LayoutParams(0, -1, 1f))
         board.addView(playerPanel(2), LinearLayout.LayoutParams(dp(86), -1)); root.addView(board)
@@ -763,7 +774,7 @@ class MainActivity : Activity() {
     private fun resolveRob(player: Int, yes: Boolean) {
         if (phase != Phase.ROB || player != turn) return
         bidLabels[player] = if (yes) "抢地主" else "不抢"
-        if (yes) { lastRobber = player; robCount++; multiplier *= 2 }
+        if (yes) { lastRobber = player; robCount++; multiplier *= 2; multiplierEvents.add("${names[player]}抢地主 ×2"); toast("${names[player]}抢地主，当前${multiplier}倍") }
         robIndex++
         if (robIndex < robOrder.size) {
             turn = robOrder[robIndex]
@@ -786,6 +797,7 @@ class MainActivity : Activity() {
         landlord = winner
         hands[landlord].addAll(bottom)
         hands[landlord].sortWith(cardComparator)
+        applyBottomMultipliers()
         phase = Phase.PLAY
         turn = landlord
         bidLabels.fill(null)
@@ -924,8 +936,8 @@ class MainActivity : Activity() {
     // 炸弹不仅用于保命，也能主动提高本局倍数。只在压制对手时计入收益，避免炸队友。
     private fun aiMultiplierReward(move: Move, urgent: Boolean, canFinish: Boolean): Double {
         val base = when (move.type) {
-            16 -> 38.0   // 超级五十K：×4
-            13 -> 21.0   // 王炸：×2
+            16 -> 70.0   // 超级五十K：×16
+            13 -> 34.0   // 王炸：×4
             12 -> 14.0   // 四张炸弹：×2
             15 -> 11.0   // 五十K：×2
             else -> 0.0
@@ -1045,10 +1057,15 @@ class MainActivity : Activity() {
         }
         history.add(HistoryEntry(player, move))
         lastMove = move; lastPlayer = player; passes = 0
-        when (move.type) {
-            16 -> multiplier *= 4
-            12, 13, 15, 17 -> multiplier *= 2
+        val multiplierEvent = when (move.type) {
+            16 -> { multiplier *= 16; "超级五十K ×16".also { multiplierEvents.add(it) } }
+            13 -> { multiplier *= 4; "王炸 ×4".also { multiplierEvents.add(it) } }
+            12 -> { multiplier *= 2; "炸弹 ×2".also { multiplierEvents.add(it) } }
+            15 -> { multiplier *= 2; "五十K ×2".also { multiplierEvents.add(it) } }
+            17 -> { multiplier *= 2; "赖个小皮 ×2".also { multiplierEvents.add(it) } }
+            else -> null
         }
+        if (multiplierEvent != null) toast("${names[player]}打出${multiplierEvent}，当前${multiplier}倍")
         if (player == 0) selected.clear()
         if (hands[player].isEmpty()) { finish(player); return }
         turn = (player + 2) % 3 // 出牌方向：逆时针
@@ -1077,7 +1094,7 @@ class MainActivity : Activity() {
         }
         val spring = landlordWon && farmersPlayed == 0
         val antiSpring = !landlordWon && landlordPlayed == 1
-        if (spring || antiSpring) multiplier *= 2
+        if (spring || antiSpring) { multiplier *= 2; multiplierEvents.add(if (spring) "春天 ×2" else "反春 ×2") }
         val amount = baseScore * multiplier
         val roundDelta = IntArray(3)
         if (landlordWon) {
@@ -1096,7 +1113,80 @@ class MainActivity : Activity() {
             }
         }
         render()
-        showSettlement(winner, amount, before, roundDelta, refill)
+        if (spring) showSpringEffect("春天！ ×2") {
+            showSettlement(winner, amount, before, roundDelta, refill)
+        } else {
+            showSettlement(winner, amount, before, roundDelta, refill)
+        }
+    }
+
+    private fun showSpringEffect(label: String, onFinished: () -> Unit) {
+        val effect = TextView(this).apply {
+            text = label
+            textSize = 42f
+            setTextColor(Color.rgb(255, 225, 90))
+            typeface = Typeface.DEFAULT_BOLD
+            gravity = Gravity.CENTER
+            background = bg(Color.argb(235, 8, 48, 42), Color.rgb(255, 205, 65))
+            alpha = 0f
+            scaleX = 0.55f
+            scaleY = 0.55f
+            elevation = dp(20).toFloat()
+            setPadding(dp(36), dp(18), dp(36), dp(18))
+        }
+        val overlay = FrameLayout(this).apply {
+            setBackgroundColor(Color.argb(145, 0, 0, 0))
+            addView(effect, FrameLayout.LayoutParams(-2, -2, Gravity.CENTER))
+        }
+        addContentView(overlay, ViewGroup.LayoutParams(-1, -1))
+        val anim = AnimatorSet().apply {
+            playTogether(
+                ObjectAnimator.ofFloat(effect, View.ALPHA, 0f, 1f, 1f, 0f).setDuration(950),
+                ObjectAnimator.ofFloat(effect, View.SCALE_X, 0.55f, 1.12f, 1f, 1.18f).setDuration(950),
+                ObjectAnimator.ofFloat(effect, View.SCALE_Y, 0.55f, 1.12f, 1f, 1.18f).setDuration(950)
+            )
+            interpolator = DecelerateInterpolator()
+            addListener(object : android.animation.AnimatorListenerAdapter() {
+                override fun onAnimationEnd(animation: android.animation.Animator) {
+                    (overlay.parent as? android.view.ViewGroup)?.removeView(overlay)
+                    onFinished()
+                }
+            })
+        }
+        anim.start()
+    }
+
+    private fun applyBottomMultipliers() {
+        if (bottomMultiplierApplied) return
+        bottomMultiplierApplied = true
+        if (bottom.size != 3) return
+        val values = bottom.map { card -> when (card.rank) { 14 -> 1; 15 -> 2; 11 -> 11; 12 -> 12; 13 -> 13; else -> card.rank } }
+        val sorted = values.sorted()
+        val isFiftyK = bottom.map { it.rank }.toSet() == setOf(5, 10, 13)
+        val sameSuit = bottom.map { it.suit }.distinct().size == 1 && bottom.none { it.rank >= 17 }
+        val consecutive = sorted[1] == sorted[0] + 1 && sorted[2] == sorted[1] + 1
+        if (isFiftyK) {
+            val factor = if (sameSuit) 3 else 2
+            multiplier *= factor
+            multiplierEvents.add("底牌：${if (sameSuit) "同花五十K" else "五十K"} ×$factor")
+        } else if (consecutive) {
+            val factor = if (sameSuit) 3 else 2
+            multiplier *= factor
+            multiplierEvents.add("底牌：${if (sameSuit) "同花顺" else "三张连续点数"} ×$factor")
+        } else if (sameSuit) {
+            multiplier *= 2
+            multiplierEvents.add("底牌：三张同花 ×2")
+        }
+        if (bottom.map { it.rank }.distinct().size == 1) {
+            multiplier *= 2
+            multiplierEvents.add("底牌：三张相同点数 ×2")
+        }
+        val kings = bottom.count { it.rank == 17 || it.rank == 18 }
+        if (kings > 0) {
+            val factor = 1 shl kings
+            multiplier *= factor
+            multiplierEvents.add("底牌：${if (kings == 1) "一个王" else "两个王"} ×$factor")
+        }
     }
 
     private fun showSettlement(winner: Int, amount: Int, before: IntArray,
@@ -1110,6 +1200,9 @@ class MainActivity : Activity() {
             Color.rgb(255, 215, 90), true), LinearLayout.LayoutParams(-1, dp(42)))
         panel.addView(makeText("地主：${names[landlord]}    本局倍数：${multiplier}倍    底分：${baseScore}",
             14f, Color.WHITE, true), LinearLayout.LayoutParams(-1, dp(34)))
+        if (multiplierEvents.isNotEmpty()) {
+            panel.addView(makeText("倍数明细：${multiplierEvents.joinToString("、")}", 10f, Color.rgb(255, 220, 135)), LinearLayout.LayoutParams(-1, -2))
+        }
         panel.addView(makeText("本局结算金额：${amount}分（地主一方合计承担/获得 ${amount * 2} 分）",
             12f, Color.rgb(225, 235, 228)), LinearLayout.LayoutParams(-1, dp(30)))
         panel.addView(makeText("玩家        本局输赢        结算前资金        结算后资金", 11f,
