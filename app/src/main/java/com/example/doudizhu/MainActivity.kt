@@ -1112,9 +1112,17 @@ class MainActivity : Activity() {
                 refill[p] = 10000
             }
         }
+        // 先完成牌桌界面刷新，再叠加特效；否则异步 render() 可能覆盖刚添加的动画层。
         render()
-        if (spring) showSpringEffect("春天！ ×2") {
-            showSettlement(winner, amount, before, roundDelta, refill)
+        if (spring || antiSpring) {
+            val effectLabel = if (spring) "春天！ ×2" else "反春！ ×2"
+            window.decorView.post {
+                if (!isFinishing) {
+                    showSpringEffect(effectLabel) {
+                        showSettlement(winner, amount, before, roundDelta, refill)
+                    }
+                }
+            }
         } else {
             showSettlement(winner, amount, before, roundDelta, refill)
         }
